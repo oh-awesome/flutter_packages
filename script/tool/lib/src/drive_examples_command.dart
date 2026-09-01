@@ -35,6 +35,7 @@ class DriveExamplesCommand extends PackageLoopingCommand {
     argParser.addFlag(platformMacOS, help: 'Runs the macOS implementation of the examples');
     argParser.addFlag(platformWeb, help: 'Runs the web implementation of the examples');
     argParser.addFlag(platformWindows, help: 'Runs the Windows implementation of the examples');
+    argParser.addFlag(platformOhos, help: 'Runs the OHOS implementation of the examples');
     argParser.addFlag(kWebWasmFlag, help: 'Compile to WebAssembly rather than JavaScript');
     argParser.addOption(
       kEnableExperiment,
@@ -47,9 +48,17 @@ class DriveExamplesCommand extends PackageLoopingCommand {
           'Runs chromedriver for the duration of the test.\n\n'
           'Requires the correct version of chromedriver to be in your path.',
     );
+    argParser.addOption(
+      kDeviceIdOption,
+      help: 
+          'Specifies the device ID to run tests on. '
+          'If not provided, the first available device for the selected '
+          'platform will be used automatically.'
+    );
   }
 
   static const String _chromeDriverFlag = 'run-chromedriver';
+  static const String kDeviceIdOption = 'device-id';
 
   static const List<String> _webChromeBrowserFlags = <String>[
     '--web-browser-flag=--no-sandbox',
@@ -99,6 +108,7 @@ class DriveExamplesCommand extends PackageLoopingCommand {
       platformMacOS,
       platformWeb,
       platformWindows,
+      platformOhos,
     ];
     final int platformCount = platformSwitches
         .where((String platform) => getBoolArg(platform))
@@ -113,6 +123,8 @@ class DriveExamplesCommand extends PackageLoopingCommand {
       );
       throw ToolExit(_exitInvalidArgs);
     }
+
+    final String? explicitDeviceId = getStringArg(kDeviceIdOption);
 
     String? androidDevice;
     if (getBoolArg(platformAndroid)) {
@@ -133,6 +145,20 @@ class DriveExamplesCommand extends PackageLoopingCommand {
       }
       iOSDevice = devices.first;
     }
+
+    String? ohosDevice;
+    if (getBoolArg(platformOhos)) {
+      if (explicitDeviceId != null && explicitDeviceId.isNotEmpty) {
+        ohosDevice = explicitDeviceId;
+    } else {
+      final List<String> devices = await _getDevicesForPlatform('ohos');
+      if (devices.isEmpty) {
+        printError('No OHOS devices available');
+        throw ToolExit(_exitNoAvailableDevice);
+      }
+      ohosDevice = devices.first;
+    }
+}
 
     final bool useWasm = getBoolArg(kWebWasmFlag);
     final bool hasPlatformWeb = getBoolArg(platformWeb);
@@ -159,6 +185,7 @@ class DriveExamplesCommand extends PackageLoopingCommand {
           if (platform.isMacOS) '--web-browser-flag=--use-mock-keychain',
         ],
       if (getBoolArg(platformWindows)) platformWindows: <String>['-d', 'windows'],
+      if (getBoolArg(platformOhos)) platformOhos: <String>['-d', ohosDevice!],
     };
   }
 
