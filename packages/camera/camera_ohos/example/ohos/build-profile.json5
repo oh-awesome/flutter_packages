@@ -10,7 +10,17 @@
         "runtimeOS": "HarmonyOS"
       }
     ],
-    "buildModeSet": [{"name": "debug"}, {"name": "profile"}, {"name": "release"}]
+    "buildModeSet": [
+      {
+        "name": "debug",
+      },
+      {
+        "name": "release",
+      },
+      {
+        "name": "profile",
+      }
+    ]
   },
   "modules": [
     {
