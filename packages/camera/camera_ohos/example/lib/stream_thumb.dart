@@ -81,9 +81,12 @@ class _StreamThumbState extends State<StreamThumb> {
     _latest = null;
   }
 
-  /// NV21 (single buffer, VU byte order) -> RGBA8888 [ui.Image], sampling the
-  /// Y plane row by row with the reported stride and the interleaved VU plane
-  /// from its start offset (yStride * height).
+  /// NV21 (single buffer, VU byte order) -> RGBA8888 [ui.Image]. Length
+  /// validation stays on the main isolate (cheap); the O(width * height)
+  /// per-pixel NV21->RGBA loop runs on a background isolate via [compute]
+  /// (about 50-100ms at 1080p, far above a 16ms frame budget), and the main
+  /// isolate keeps only the image-creation steps that must run there
+  /// (ImmutableBuffer / ImageDescriptor / Codec).
   Future<ui.Image?> _decodeNv21(CameraImageData frame) async {
     final CameraImagePlane plane = frame.planes.first;
     final Uint8List bytes = plane.bytes;
@@ -97,26 +100,10 @@ class _StreamThumbState extends State<StreamThumb> {
           'StreamThumb: frame too short len=${bytes.length} need=$minLen');
       return null;
     }
-    final Uint8List rgba = Uint8List(width * height * 4);
-    int o = 0;
-    for (int row = 0; row < height; row++) {
-      final int yRow = row * yStride;
-      final int uvRow = ySize + (row >> 1) * yStride;
-      for (int col = 0; col < width; col++) {
-        final int y = bytes[yRow + col];
-        final int uvIndex = uvRow + (col >> 1) * 2;
-        final int v = bytes[uvIndex] - 128; // NV21: V comes first
-        final int u = bytes[uvIndex + 1] - 128;
-        final int r = y + (1402 * v) ~/ 1000;
-        final int g = y - (344136 * u) ~/ 1000000 -
-            (714136 * v) ~/ 1000000;
-        final int b = y + (1772 * u) ~/ 1000;
-        rgba[o++] = r.clamp(0, 255);
-        rgba[o++] = g.clamp(0, 255);
-        rgba[o++] = b.clamp(0, 255);
-        rgba[o++] = 255;
-      }
-    }
+    // Background-isolate conversion; compute() copies the buffer in and the
+    // RGBA result out, so no mutable state crosses isolates.
+    final Uint8List rgba =
+        await compute(_nv21ToRgba, (bytes, width, height, yStride));
     return _rgbaToImage(rgba, width, height);
   }
 
@@ -193,4 +180,34 @@ class _StreamThumbState extends State<StreamThumb> {
             ),
     );
   }
+}
+
+/// Top-level so [compute] can dispatch it to a background isolate. Converts
+/// one NV21 buffer (VU byte order: Y plane sampled row by row with the
+/// reported stride, interleaved VU plane from its start offset
+/// (yStride * height)) to RGBA8888, returning the raw RGBA bytes.
+Uint8List _nv21ToRgba((Uint8List, int, int, int) params) {
+  final (Uint8List bytes, int width, int height, int yStride) = params;
+  final int ySize = yStride * height;
+  final Uint8List rgba = Uint8List(width * height * 4);
+  int o = 0;
+  for (int row = 0; row < height; row++) {
+    final int yRow = row * yStride;
+    final int uvRow = ySize + (row >> 1) * yStride;
+    for (int col = 0; col < width; col++) {
+      final int y = bytes[yRow + col];
+      final int uvIndex = uvRow + (col >> 1) * 2;
+      final int v = bytes[uvIndex] - 128; // NV21: V comes first
+      final int u = bytes[uvIndex + 1] - 128;
+      final int r = y + (1402 * v) ~/ 1000;
+      final int g = y - (344136 * u) ~/ 1000000 -
+          (714136 * v) ~/ 1000000;
+      final int b = y + (1772 * u) ~/ 1000;
+      rgba[o++] = r.clamp(0, 255);
+      rgba[o++] = g.clamp(0, 255);
+      rgba[o++] = b.clamp(0, 255);
+      rgba[o++] = 255;
+    }
+  }
+  return rgba;
 }
