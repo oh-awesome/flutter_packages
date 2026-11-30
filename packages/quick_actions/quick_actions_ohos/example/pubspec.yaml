@@ -1,0 +1,24 @@
+name: quick_actions_example
+description: Example for quick_actions_ohos plugin.
+publish_to: none
+
+environment:
+  sdk: ^3.11.0
+  flutter: ">=3.41.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  quick_actions_ohos:
+    path: ../
+  quick_actions_platform_interface: ^1.0.0
+
+dev_dependencies:
+  espresso: ^0.4.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
