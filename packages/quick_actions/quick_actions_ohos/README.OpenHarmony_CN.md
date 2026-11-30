@@ -16,7 +16,8 @@ OHOS 桌面快捷项为静态配置（通过 `shortcuts_config.json` 声明）�
 dependencies:
   quick_actions_ohos:
     git: 
-      url: https://gitcode.com/openharmony-tpc/flutter_packages/tree/master/packages/quick_actions
+      url: https://gitcode.com/CPF-Flutter/flutter_packages.git
+      path: packages/quick_actions/quick_actions_ohos
       ref: TAG # 根据下方表格选择不同框架适配的TAG版本
 ```
 
@@ -26,15 +27,17 @@ dependencies:
 flutter pub get
 ```
 
-> TAG 命名规则：`原库版本-ohos-版本号-betax`，不同 TAG 之间的变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。
+> TAG 命名规则：`原库版本-ohos-版本号`，不同 TAG 之间的变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。
 
 | Flutter 框架版本 | TAG 名称 | 分支名 |
 | --------------- | -------- | ------ |
-| 3.22            | 1.0.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
-| 3.27            | 1.0.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
-| 3.35            | 1.0.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
+| 3.22            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
+| 3.27            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
+| 3.35            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
 
 > 本库未提供适配 Flutter 3.7 的 TAG，3.7 框架不支持。
+
+> 升级迁移说明：将 `pubspec.yaml` 依赖中的 `ref` 从当前使用的 TAG 改为目标 TAG，并重新执行 `flutter pub get`；若版本说明涉及原生改动，还需按[使用说明](#使用说明)重新核对原生集成（`shortcuts_config.json` 与 `EntryAbility` 接线）。跨版本的接口与行为变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。当前 `1.1.0-ohos-1.0.0` 为初始OHOS发布版本，暂无更早的OHOS TAG；后续版本可从该 TAG 迁移升级。
 
 ## 约束与限制
 
@@ -42,9 +45,9 @@ flutter pub get
 
 在以下版本中已测试通过：
 
-1. Flutter: 3.22.3+ohos-1.1.6, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-2. Flutter: 3.27.4+ohos-1.0.9, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-3. Flutter: 3.35.7+ohos-1.0.5, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+1. Flutter: 3.22.3+ohos-1.1.8, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+2. Flutter: 3.27.4+ohos-1.1.1, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+3. Flutter: 3.35.7+ohos-1.0.7, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
 
 ### 权限要求
 
@@ -204,36 +207,41 @@ export default class EntryAbility extends FlutterAbility {
 
 ### 常量
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| EXTRA_ACTION | 常量 | / | string | yes | 原生层导出常量，值为 `flutter_quick_action`，用于 Want 参数中传递快捷动作类型标识 |
+> [!TIP] 表中 `android 支持`、`iOS 支持`、`ohos 支持` 三列分别表示该接口在对应平台的支持情况：yes 表示支持，no 表示不支持，partially 表示部分支持。使用方法跨平台一致，效果对标 iOS 或 Android 的效果。
+
+| 名称 | 类型 | 参数类型 | 返回值 | android 支持 | iOS 支持 | ohos 支持 | 描述 |
+| ---- | ---- | -------- | ------ | ------------ | -------- | --------- | ---- |
+| EXTRA_ACTION | 常量 | / | string | no | no | yes | 原生层导出常量，值为 `flutter_quick_action`，用于 Want 参数中传递快捷动作类型标识 |
 
 ### 属性
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| ShortcutItem.type | 属性 | / | String | yes | 快捷项唯一标识符，应与 shortcuts_config.json 中的 `flutter_quick_action` 值一致 |
-| ShortcutItem.localizedTitle | 属性 | / | String | yes | 快捷项本地化标题 |
-| ShortcutItem.localizedSubtitle | 属性 | / | String? | partially | 本地化副标题。OHOS 静态快捷项不渲染副标题，该字段仅为跨平台一致性保留（与 iOS 对齐），调用方传入不会报错 |
-| ShortcutItem.icon | 属性 | / | String? | yes | 原生资源名称（位于 `resources/base/media/` 下，不含扩展名），非 Flutter 资产 |
+> [!TIP] 表中 `android 支持`、`iOS 支持`、`ohos 支持` 三列分别表示该属性在对应平台的支持情况：yes 表示支持，no 表示不支持，partially 表示部分支持。使用方法跨平台一致，效果对标 iOS 或 Android 的效果。
+
+| 名称 | 类型 | 参数类型 | 返回值 | android 支持 | iOS 支持 | ohos 支持 | 描述 |
+| ---- | ---- | -------- | ------ | ------------ | -------- | --------- | ---- |
+| ShortcutItem.type | 属性 | / | String | yes | yes | yes | 快捷项唯一标识符，应与 shortcuts_config.json 中的 `flutter_quick_action` 值一致 |
+| ShortcutItem.localizedTitle | 属性 | / | String | yes | yes | yes | 快捷项本地化标题 |
+| ShortcutItem.localizedSubtitle | 属性 | / | String? | no | yes | partially | 本地化副标题。Android 不渲染副标题；OHOS 静态快捷项不渲染副标题，该字段仅为跨平台一致性保留（与 iOS 对齐），调用方传入不会报错 |
+| ShortcutItem.icon | 属性 | / | String? | yes | yes | partially | 原生资源名称（位于 `resources/base/media/` 下，不含扩展名），非 Flutter 资产。OHOS 会接收该值但不会应用到静态快捷项，图标需在 shortcuts_config.json 中通过 `$media:icon` 声明 |
 
 ### API
 
-> [!TIP] "OHOS 平台支持"为 yes 表示支持该属性，no 则表示不支持。使用方法跨平台一致，效果对标 IOS 或 Android 的效果。
+> [!TIP] 表中 `android 支持`、`iOS 支持`、`ohos 支持` 三列分别表示该接口在对应平台的支持情况：yes 表示支持，no 表示不支持，partially 表示部分支持。使用方法跨平台一致，效果对标 iOS 或 Android 的效果。
 
 #### QuickActionsOhos
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| getLaunchAction() | 方法 | / | Future&lt;String?&gt; | yes | 获取本次启动是否由快捷动作触发及触发的 action 字符串，由 `initialize` 内部调用 |
-| setShortcutItems() | 方法 | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | 设置快捷项列表。在 OHOS 上仅维护插件内状态，实际快捷项为静态配置 |
-| clearShortcutItems() | 方法 | / | Future&lt;void&gt; | yes | 清空插件内保存的快捷项（仅清内存状态），不影响启动 action |
+| 名称 | 类型 | 参数类型 | 返回值 | android 支持 | iOS 支持 | ohos 支持 | 描述 |
+| ---- | ---- | -------- | ------ | ------------ | -------- | --------- | ---- |
+| getLaunchAction() | 方法 | / | Future&lt;String?&gt; | yes | no | yes | 获取本次启动是否由快捷动作触发及触发的 action 字符串，由 `initialize` 内部调用。iOS 无对应方法，启动 action 通过 `launchAction` 回调投递 |
+| setShortcutItems() | 方法 | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | yes | yes | 设置快捷项列表。在 OHOS 上仅维护插件内状态，实际快捷项为静态配置 |
+| clearShortcutItems() | 方法 | / | Future&lt;void&gt; | yes | yes | yes | 清空插件内保存的快捷项（仅清内存状态），不影响启动 action |
 
 > 调用失败时会抛出 `PlatformException`，错误码：`channel-error`（通道未建立）、`quick_action_getlaunchaction_failure`（获取启动 action 失败）、`quick_action_setshortcutitems_failure`（设置失败）、`quick_action_clearshortcutitems_failure`（清空失败）、`quick_action_decodeshortcutitem_failure`（快捷项消息解码失败）。
 
 ## 遗留问题
 
 - OHOS 暂不支持运行时动态注册和移除系统桌面快捷项。`setShortcutItems` 与 `clearShortcutItems` 当前仅维护插件内状态（并输出运行时 `console.warn` 警告），系统快捷项仍需通过 `shortcuts_config.json` 静态配置。
+- `ShortcutItem.icon` 在 OHOS 上会被原生层正常接收（跨通道不丢数据、不报错），但不会应用到静态快捷项；静态快捷项的图标需在 `shortcuts_config.json` 中通过 `$media:icon` 声明。
 - OHOS 没有 Android `ShortcutManagerCompat.reportShortcutUsed` 的等价 API，因此不会上报快捷项使用统计。
 
 ## 目录结构

@@ -16,7 +16,8 @@ Add the following dependency to pubspec.yaml in your project directory:
 dependencies:
   quick_actions_ohos:
     git: 
-      url: https://gitcode.com/openharmony-tpc/flutter_packages/tree/master/packages/quick_actions
+      url: https://gitcode.com/CPF-Flutter/flutter_packages.git
+      path: packages/quick_actions/quick_actions_ohos
       ref: TAG # Select a TAG from the TAG version mapping table below
 ```
 
@@ -26,15 +27,17 @@ Run the command
 flutter pub get
 ```
 
-> TAG naming rule: `original-version-ohos-version-betax`. Changes between TAGs are documented in [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md).
+> TAG naming rule: `original-version-ohos-version`. Changes between TAGs are documented in [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md).
 
 | Flutter framework version | TAG name | Branch |
 | ------------------------- | -------- | ------ |
-| 3.22                      | 1.0.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
-| 3.27                      | 1.0.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
-| 3.35                      | 1.0.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
+| 3.22                      | 1.1.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
+| 3.27                      | 1.1.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
+| 3.35                      | 1.1.0-ohos-1.0.0 | br_quick_actions-v1.1.0_ohos |
 
 > No TAG is provided for Flutter 3.7; the 3.7 framework is not supported.
+
+> Upgrade migration: change the `ref` of the dependency in `pubspec.yaml` from the old TAG to the target TAG and run `flutter pub get`; then rebuild the OHOS app and re-check the native integration (`shortcuts_config.json` and the `EntryAbility` wiring) against [Usage](#usage) if the release notes mention native changes. Cross-version interface and behavior changes are documented in [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md). `1.1.0-ohos-1.0.0` is the initial OpenHarmony release, so there is no earlier OHOS TAG to migrate from yet.
 
 ## Constraints
 
@@ -42,9 +45,9 @@ flutter pub get
 
 Tested and passed on the following versions:
 
-1. Flutter: 3.22.3+ohos-1.1.6, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-2. Flutter: 3.27.4+ohos-1.0.9, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-3. Flutter: 3.35.7+ohos-1.0.5, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+1. Flutter: 3.22.3+ohos-1.1.8, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+2. Flutter: 3.27.4+ohos-1.1.1, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+3. Flutter: 3.35.7+ohos-1.0.7, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
 
 ### Permission Requirements
 
@@ -204,36 +207,41 @@ Reference it from the target ability `metadata` in `entry/src/main/module.json5`
 
 ### Constants
 
-| Name | Type | Parameter type | Return value | OHOS support | Description |
-| ---- | ---- | --------------- | ------------ | ------------ | ----------- |
-| EXTRA_ACTION | constant | / | string | yes | Native-layer exported constant, value `flutter_quick_action`, used to pass the shortcut action type in Want parameters |
+> [!TIP] The columns "android Support", "iOS Support", and "ohos Support" indicate the support status on each platform: "yes" means supported, "no" means not supported, and "partially" means partially supported. Usage is cross-platform consistent, matching the effect of iOS or Android.
+
+| Name | Type | Parameter type | Return value | android Support | iOS Support | ohos Support | Description |
+| ---- | ---- | --------------- | ------------ | --------------- | ----------- | ------------ | ----------- |
+| EXTRA_ACTION | constant | / | string | no | no | yes | Native-layer exported constant, value `flutter_quick_action`, used to pass the shortcut action type in Want parameters |
 
 ### Properties
 
-| Name | Type | Parameter type | Return value | OHOS support | Description |
-| ---- | ---- | --------------- | ------------ | ------------ | ----------- |
-| ShortcutItem.type | property | / | String | yes | Unique identifier of the shortcut; must match the `flutter_quick_action` value in shortcuts_config.json |
-| ShortcutItem.localizedTitle | property | / | String | yes | Localized title of the shortcut |
-| ShortcutItem.localizedSubtitle | property | / | String? | partially | Localized subtitle. OHOS does not render subtitles for static shortcuts; the field is preserved only for cross-platform parity (aligned with iOS). Passing it will not raise an error |
-| ShortcutItem.icon | property | / | String? | yes | Native resource name (under `resources/base/media/`, no extension), not a Flutter asset |
+> [!TIP] The columns "android Support", "iOS Support", and "ohos Support" indicate the support status on each platform: "yes" means supported, "no" means not supported, and "partially" means partially supported. Usage is cross-platform consistent, matching the effect of iOS or Android.
+
+| Name | Type | Parameter type | Return value | android Support | iOS Support | ohos Support | Description |
+| ---- | ---- | --------------- | ------------ | --------------- | ----------- | ------------ | ----------- |
+| ShortcutItem.type | property | / | String | yes | yes | yes | Unique identifier of the shortcut; must match the `flutter_quick_action` value in shortcuts_config.json |
+| ShortcutItem.localizedTitle | property | / | String | yes | yes | yes | Localized title of the shortcut |
+| ShortcutItem.localizedSubtitle | property | / | String? | no | yes | partially | Localized subtitle. Android does not render subtitles; OHOS does not render subtitles for static shortcuts either. The field is preserved only for cross-platform parity (aligned with iOS). Passing it will not raise an error |
+| ShortcutItem.icon | property | / | String? | yes | yes | partially | Native resource name (under `resources/base/media/`, no extension), not a Flutter asset. On OHOS the value is accepted but not applied to static shortcuts; declare the icon with `$media:icon` in shortcuts_config.json instead |
 
 ### API
 
-> [!TIP] A value of "yes" in "OHOS support" means the property is supported; "no" means it is not. Usage is cross-platform consistent, matching the effect of iOS or Android.
+> [!TIP] The columns "android Support", "iOS Support", and "ohos Support" indicate the support status on each platform: "yes" means supported, "no" means not supported, and "partially" means partially supported. Usage is cross-platform consistent, matching the effect of iOS or Android.
 
 #### QuickActionsOhos
 
-| Name | Type | Parameter type | Return value | OHOS support | Description |
-| ---- | ---- | --------------- | ------------ | ------------ | ----------- |
-| getLaunchAction() | method | / | Future&lt;String?&gt; | yes | Obtains whether this launch was triggered by a shortcut and the triggered action string; called internally by `initialize` |
-| setShortcutItems() | method | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | Sets the shortcut item list. On OHOS it only maintains plugin-side state; actual shortcuts are statically configured |
-| clearShortcutItems() | method | / | Future&lt;void&gt; | yes | Clears the shortcut items saved in the plugin (in-memory state only); does not affect the launch action |
+| Name | Type | Parameter type | Return value | android Support | iOS Support | ohos Support | Description |
+| ---- | ---- | --------------- | ------------ | --------------- | ----------- | ------------ | ----------- |
+| getLaunchAction() | method | / | Future&lt;String?&gt; | yes | no | yes | Obtains whether this launch was triggered by a shortcut and the triggered action string; called internally by `initialize`. iOS has no equivalent method: the launch action is delivered through the `launchAction` callback instead |
+| setShortcutItems() | method | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | yes | yes | Sets the shortcut item list. On OHOS it only maintains plugin-side state; actual shortcuts are statically configured |
+| clearShortcutItems() | method | / | Future&lt;void&gt; | yes | yes | yes | Clears the shortcut items saved in the plugin (in-memory state only); does not affect the launch action |
 
 > On failure a `PlatformException` is thrown with error codes: `channel-error` (channel not established), `quick_action_getlaunchaction_failure` (get launch action failed), `quick_action_setshortcutitems_failure` (set failed), `quick_action_clearshortcutitems_failure` (clear failed), `quick_action_decodeshortcutitem_failure` (shortcut item message decode failed, e.g. malformed wire format).
 
 ## Known Issues
 
 - OHOS does not currently support registering or removing system home-screen shortcuts at runtime. `setShortcutItems` and `clearShortcutItems` only maintain plugin-side state (and emit a runtime `console.warn`); system shortcuts must still be declared statically via `shortcuts_config.json`.
+- `ShortcutItem.icon` is accepted by the native layer on OHOS (it crosses the platform channel without data loss or errors) but is not applied to static shortcuts; declare the static shortcut icon with `$media:icon` in `shortcuts_config.json` instead.
 - OHOS has no equivalent of Android's `ShortcutManagerCompat.reportShortcutUsed`, so shortcut-usage analytics are not reported.
 
 ## Directory Structure
