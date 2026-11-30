@@ -578,13 +578,18 @@ export default function webViewPlatformViewEventsTest() {
     })
 
     // ---------- dispose / release ----------
-    it('disposeInvokesOnDisposeCallback', 0, () => {
+    it('disposeDoesNotInvokeOnDisposeCallback', 0, () => {
       const f: Fixture = new Fixture();
       let disposeCount: number = 0;
       f.view.setOnDisposeCallback(() => {
         disposeCount++;
       });
+      // dispose() also runs on transient widget removal, so it only keeps
+      // the Web component offline: the terminal callback must not fire here.
       f.view.dispose();
+      expect(disposeCount).assertEqual(0);
+      // The terminal callback is reserved for the end-of-life release() path.
+      f.view.release();
       expect(disposeCount).assertEqual(1);
     })
 
