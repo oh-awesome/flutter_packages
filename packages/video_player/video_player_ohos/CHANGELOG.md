@@ -1,6 +1,6 @@
 # CHANGELOG for OpenHarmony
 
-## video_player-v2.14.0-ohos-1.0.1-2026.9
+## video_player-v2.14.0-ohos-1.0.0-2026.9
 
 **Added**
 
@@ -10,6 +10,10 @@
 * Pass `playerId`, source, `objectFit`, looping and speed to the HCPP PlatformView factory through `creationParams`.
 * Fail `initialize` with `hcpp_unavailable` when `platformView` is requested but Hybrid Composition++ is not enabled, instead of creating a player that cannot be composited.
 * Example: a page that plays through the app-facing `VideoPlayerController` and `VideoPlayer`, so platform view is not mounted early by `MiniController`.
+* Add `getVideoTracks`, `selectVideoTrack`, and `enableAutoVideoQuality` to support video quality selection on HLS/DASH adaptive streams.
+* Support packaged assets via the `package` parameter when playing assets.
+* Generate the VideoTrack label from the resolution when the native track has no label, matching Android behavior.
+* Make `dispose` asynchronous so player release is awaited before completing.
 
 **Fixed**
 
@@ -27,18 +31,6 @@
 * Example Remote SDR auto-plays after `initialize`, matching Asset / LocalFile.
 * Example Remote HDR uses the bundled HLG asset as a `file://` network source when no HTTP URL is pasted.
 * Replay from the start on the Platform view path after `completed`, matching Texture `shouldReplayFromStart`.
-
-## video_player-v2.14.0-ohos-1.0.0-2026.8
-
-**Added**
-
-* Add `getVideoTracks`, `selectVideoTrack`, and `enableAutoVideoQuality` to support video quality selection on HLS/DASH adaptive streams.
-* Support packaged assets via the `package` parameter when playing assets.
-* Generate the VideoTrack label from the resolution when the native track has no label, matching Android behavior.
-* Make `dispose` asynchronous so player release is awaited before completing.
-
-**Fixed**
-
 * Catch sync assignment failures for `url`/`fdSrc`/`surfaceId` on the critical prepare path and report them to Flutter so the `initialized` future no longer hangs.
 * Move texture registration into the create `try` block and unregister the texture on failure to avoid half-registered state.
 * Throw `IllegalStateException` from `play`/`pause`/`seekTo`/`setLooping`/`setVolume`/`setPlaybackSpeed` when the player is missing, consistent with `dispose`/`position`.
