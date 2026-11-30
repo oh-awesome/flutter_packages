@@ -58,7 +58,7 @@ This document is verified based on the following versions:
 
 | Flutter framework version | TAG name                     | Branch    |
 |---------------------------|------------------------------|-----------|
-| 3.44                      | image_picker-1.2.3-ohos-1.0.0 | oh-3.44.9 |
+| 3.44                      | image_picker-v1.2.3-ohos-1.0.0 | oh-3.44.9 |
 
 TAG naming rule: `<upstream-version>-ohos-<version>-betax`; changes between TAGs are recorded in `CHANGELOG.md`.
 

@@ -1,4 +1,4 @@
-## image_picker-1.2.3-ohos-1.0.0 - 2026.8
+## image_picker-v1.2.3-ohos-1.0.0 - 2026.8
 
 * Adapted to Flutter 3.35 / 3.41 / 3.44 (including OHOS custom SDK), with verified compatibility matrix covering the same version.
 
