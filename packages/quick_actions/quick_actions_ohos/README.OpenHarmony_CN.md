@@ -18,7 +18,7 @@ dependencies:
     git: 
       url: https://gitcode.com/CPF-Flutter/flutter_packages.git
       path: packages/quick_actions/quick_actions_ohos
-      ref: TAG # 根据下方表格选择不同框架适配的TAG版本
+      # ref: TAG # 根据下方表格选择不同框架适配的TAG版本
 ```
 
 执行命令
@@ -27,29 +27,52 @@ dependencies:
 flutter pub get
 ```
 
-> TAG 命名规则：`原库版本-ohos-版本号`，不同 TAG 之间的变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。
+> TAG 命名规则：`quick_actions-v原库版本-ohos-版本号`，不同 TAG 之间的变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。
 
 | Flutter 框架版本 | TAG 名称 | 分支名 |
 | --------------- | -------- | ------ |
-| 3.22            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
-| 3.27            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
-| 3.35            | 1.1.0-ohos-1.0.0| br_quick_actions-v1.1.0_ohos |
-| 3.41            | 1.1.1-ohos-1.0.0| br_quick_actions-v1.1.1_ohos |
-| 3.44            | 1.1.1-ohos-1.0.0| br_quick_actions-v1.1.1_ohos |
+| 3.41            | quick_actions-v1.1.1-ohos-1.0.0 | oh-3.44.9-release |
+| 3.44            | quick_actions-v1.1.1-ohos-1.0.0 | oh-3.44.9-release |
 
-> 本库未提供适配 Flutter 3.7 的 TAG，3.7 框架不支持。
+### 版本升级
+
+切换项目到其余 Flutter 框架版本时：
+
+1. 在 pubspec.yaml 中将 `ref` 修改为与目标 Flutter 版本匹配的 TAG（见上方表格）；
+2. 在工程目录执行 `flutter pub get`；
+3. 若 OHOS 工程仍链接按旧版本构建的产物，执行 `flutter clean`；
+4. 对照所选 TAG 的 example 重新检查原生接线（`EntryAbility` 分发与 `shortcuts_config.json`），因为原生模板可能随版本变化。
+
+不同 TAG 之间的变更详见 [CHANGELOG.OpenHarmony.md](CHANGELOG.OpenHarmony.md)。
 
 ## 约束与限制
+
+### 环境配置
+
+本插件在以下 OpenHarmony 开发环境中验证通过，建议使用同版本或更高版本的环境：
+
+| 工具 | 版本 |
+| ---- | ---- |
+| Flutter（OpenHarmony 版） | 3.41.9+ohos-1.0.4 或 3.44.9+ohos-1.0.0 |
+| DevEco Studio | 26.0.0.621 |
+| OpenHarmony SDK | 5.0.5(17) |
+| 设备 ROM | 6.1.0.135 SP8 |
+
+> 请确保 DevEco Studio 中已安装与上述 SDK 版本匹配的 OpenHarmony SDK，并使用支持 OpenHarmony 的 Flutter SDK 进行构建。
+
+OHOS 侧构建与运行步骤如下：
+
+1. 安装 DevEco Studio 26.0.0.621 或更高版本；打开其完成内置 OpenHarmony SDK（5.0.5(17) 或更高版本）与 `ohpm` 的配置。
+2. 使用与所选 TAG 匹配的 Flutter OHOS SDK（3.41 TAG 对应 3.41.9+ohos-1.0.4，3.44 TAG 对应 3.44.9+ohos-1.0.0）。
+3. 确认工具链可被识别：`flutter doctor` 与 `flutter devices`。
+4. 构建或运行 example 应用以确认环境：`flutter build hap --debug` 或 `flutter run -d <ohos设备>`。
 
 ### 兼容性
 
 在以下版本中已测试通过：
 
-1. Flutter: 3.22.3+ohos-1.1.8, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-2. Flutter: 3.27.4+ohos-1.1.1, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-3. Flutter: 3.35.7+ohos-1.0.7, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-4. Flutter: 3.41.9+ohos-1.0.4, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
-5. Flutter: 3.44.9+ohos-1.0.0, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+1. Flutter: 3.41.9+ohos-1.0.4, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
+2. Flutter: 3.44.9+ohos-1.0.0, SDK: 5.0.5(17); IDE: DevEco Studio: 26.0.0.621, ROM: 6.1.0.135 SP8;
 
 ### 权限要求
 
@@ -209,30 +232,31 @@ export default class EntryAbility extends FlutterAbility {
 
 ### 常量
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| EXTRA_ACTION | 常量 | / | string | yes | 原生层导出常量，值为 `flutter_quick_action`，用于 Want 参数中传递快捷动作类型标识 |
+| 名称 | 类型 | 参数类型 | 返回值 | Android 平台支持 | iOS 平台支持 | OHOS 平台支持 | 描述 |
+| ---- | ---- | -------- | ------ | --------------- | ----------- | -------------- | ---- |
+| EXTRA_ACTION | 常量 | / | string | no | no | yes | 原生层导出常量，值为 `flutter_quick_action`，用于 Want 参数中传递快捷动作类型标识（仅 OHOS 导出） |
 
 ### 属性
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| ShortcutItem.type | 属性 | / | String | yes | 快捷项唯一标识符，应与 shortcuts_config.json 中的 `flutter_quick_action` 值一致 |
-| ShortcutItem.localizedTitle | 属性 | / | String | yes | 快捷项本地化标题 |
-| ShortcutItem.localizedSubtitle | 属性 | / | String? | partially | 本地化副标题。OHOS 静态快捷项不渲染副标题，该字段仅为跨平台一致性保留（与 iOS 对齐），调用方传入不会报错 |
-| ShortcutItem.icon | 属性 | / | String? | yes | 原生资源名称（位于 `resources/base/media/` 下，不含扩展名），非 Flutter 资产 |
+| 名称 | 类型 | 参数类型 | 返回值 | Android 平台支持 | iOS 平台支持 | OHOS 平台支持 | 描述 |
+| ---- | ---- | -------- | ------ | --------------- | ----------- | -------------- | ---- |
+| ShortcutItem.type | 属性 | / | String | yes | yes | yes | 快捷项唯一标识符，应与 shortcuts_config.json 中的 `flutter_quick_action` 值一致 |
+| ShortcutItem.localizedTitle | 属性 | / | String | yes | yes | yes | 快捷项本地化标题 |
+| ShortcutItem.localizedSubtitle | 属性 | / | String? | no | yes | partially | 本地化副标题。Android 平台会忽略该字段；OHOS 静态快捷项不渲染副标题，该字段仅为跨平台一致性保留（与 iOS 对齐），调用方传入不会报错 |
+| ShortcutItem.icon | 属性 | / | String? | yes | yes | yes | 原生资源名称（位于 `resources/base/media/` 下，不含扩展名），非 Flutter 资产 |
 
 ### API
 
-> [!TIP] "OHOS 平台支持"为 yes 表示支持该属性，no 则表示不支持。使用方法跨平台一致，效果对标 IOS 或 Android 的效果。
+> [!TIP] 表中 "yes" 表示支持，"no" 表示不支持，"partially" 表示部分支持。使用方法跨平台一致，效果对标 iOS 或 Android 的效果。
 
 #### QuickActionsOhos
 
-| 名称 | 类型 | 参数类型 | 返回值 | OHOS 平台支持 | 描述 |
-| ---- | ---- | -------- | ------ | -------------- | ---- |
-| getLaunchAction() | 方法 | / | Future&lt;String?&gt; | yes | 获取本次启动是否由快捷动作触发及触发的 action 字符串，由 `initialize` 内部调用 |
-| setShortcutItems() | 方法 | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | 设置快捷项列表。在 OHOS 上仅维护插件内状态，实际快捷项为静态配置 |
-| clearShortcutItems() | 方法 | / | Future&lt;void&gt; | yes | 清空插件内保存的快捷项（仅清内存状态），不影响启动 action |
+| 名称 | 类型 | 参数类型 | 返回值 | Android 平台支持 | iOS 平台支持 | OHOS 平台支持 | 描述 |
+| ---- | ---- | -------- | ------ | --------------- | ----------- | -------------- | ---- |
+| initialize() | 方法 | QuickActionHandler handler | Future&lt;void&gt; | yes | yes | yes | 注册快捷动作回调，同时查询本次启动是否由快捷动作触发；使用插件的第一步 |
+| getLaunchAction() | 方法 | / | Future&lt;String?&gt; | yes | partially | yes | 获取本次启动是否由快捷动作触发及触发的 action 字符串，由 `initialize` 内部调用。iOS 无对应的主动查询接口，启动 action 通过 `initialize` 注册的回调推送 |
+| setShortcutItems() | 方法 | List&lt;ShortcutItem&gt; items | Future&lt;void&gt; | yes | yes | yes | 设置快捷项列表。在 OHOS 上仅维护插件内状态，实际快捷项为静态配置 |
+| clearShortcutItems() | 方法 | / | Future&lt;void&gt; | yes | yes | yes | 清空插件内保存的快捷项（仅清内存状态），不影响启动 action |
 
 > 调用失败时会抛出 `PlatformException`，错误码：`channel-error`（通道未建立）、`quick_action_getlaunchaction_failure`（获取启动 action 失败）、`quick_action_setshortcutitems_failure`（设置失败）、`quick_action_clearshortcutitems_failure`（清空失败）、`quick_action_decodeshortcutitem_failure`（快捷项消息解码失败）。
 
