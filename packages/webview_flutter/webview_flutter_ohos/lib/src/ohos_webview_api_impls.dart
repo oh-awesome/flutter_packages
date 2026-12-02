@@ -839,6 +839,34 @@ class WebViewClientFlutterApiImpl extends WebViewClientFlutterApi {
   }
 
   @override
+  Future<bool> requestLoadingWithDecision(
+    int instanceId,
+    int webViewInstanceId,
+    WebResourceRequestData request,
+  ) async {
+    final WebViewClient? instance = instanceManager
+        .getInstanceWithWeakReference(instanceId) as WebViewClient?;
+    final WebView? webViewInstance = instanceManager
+        .getInstanceWithWeakReference(webViewInstanceId) as WebView?;
+    assert(
+      instance != null,
+      'InstanceManager does not contain a WebViewClient with instanceId: $instanceId',
+    );
+    assert(
+      webViewInstance != null,
+      'InstanceManager does not contain a WebView with instanceId: $webViewInstanceId',
+    );
+    if (instance!.requestLoadingWithDecision != null) {
+      return instance.requestLoadingWithDecision!(
+        webViewInstance!,
+        _toWebResourceRequest(request),
+      );
+    }
+    // No decision callback registered; allow the navigation to proceed.
+    return true;
+  }
+
+  @override
   void urlLoading(
     int instanceId,
     int webViewInstanceId,

@@ -10,7 +10,12 @@ import { InstanceManager } from './InstanceManager';
 import { OhosWebView } from './OhosWebView';
 import { WebChromeClientFlutterApiImpl } from './WebChromeClientFlutterApiImpl';
 import { WebViewPlatformView } from './WebViewHostApiImpl'
-import { WebViewClient } from './WebViewClientHostApiImpl';
+import {
+  NAVIGATION_THROTTLE_ACTION_PROCEED,
+  ThrottleDeferCallback,
+  ThrottleNavigationInfo,
+  WebViewClient
+} from './WebViewClientHostApiImpl';
 import { BuilderParams, DVModelParameters, DVModel } from '@ohos/flutter_ohos/src/main/ets/view/DynamicView/dynamicView'
 import web_webview from '@ohos.web.webview'
 
@@ -304,6 +309,16 @@ class NewWindowWebViewClient implements WebViewClient {
   shouldOverrideUrlLoading(view: WebViewPlatformView, request: WebResourceRequest): boolean {
     view.getController().loadUrl(request.getRequestUrl());
     return true;
+  }
+
+  shouldOverrideUrlLoadingThrottled(
+    view: WebViewPlatformView,
+    navigationInfo: ThrottleNavigationInfo,
+    deferThrottleCallback: ThrottleDeferCallback
+  ): number {
+    // New window web views never install a NavigationThrottle; nothing to
+    // decide here.
+    return NAVIGATION_THROTTLE_ACTION_PROCEED;
   }
 
   onReceivedHttpAuthRequest(

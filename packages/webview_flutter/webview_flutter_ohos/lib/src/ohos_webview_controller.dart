@@ -1437,6 +1437,32 @@ class OhosNavigationDelegate extends PlatformNavigationDelegate {
           isForMainFrame: request.isForMainFrame,
         );
       },
+      requestLoadingWithDecision: (
+        ohos_webview.WebView webView,
+        ohos_webview.WebResourceRequest request,
+      ) async {
+        // NavigationThrottle (API 26.1+) flow: the navigation is paused
+        // natively while the decision is pending. Mirrors iOS'
+        // `decidePolicyForNavigationAction`: the paused navigation is resumed
+        // or cancelled by the return value; no URL is re-loaded by Dart.
+        final NavigationRequestCallback? onNavigationRequest =
+            weakThis.target?._onNavigationRequest;
+        if (onNavigationRequest == null) {
+          return true;
+        }
+
+        final FutureOr<NavigationDecision> returnValue = onNavigationRequest(
+          NavigationRequest(
+            url: request.url,
+            isMainFrame: request.isForMainFrame,
+          ),
+        );
+
+        if (returnValue is NavigationDecision) {
+          return returnValue == NavigationDecision.navigate;
+        }
+        return (await returnValue) == NavigationDecision.navigate;
+      },
       urlLoading: (ohos_webview.WebView webView, String url) {
         weakThis.target?._handleNavigation(url, isForMainFrame: true);
       },

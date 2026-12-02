@@ -155,6 +155,7 @@ class _SimpleWebViewPageState extends State<SimpleWebViewPage> {
 4. During rendering, mount the WebView with `WebViewWidget(controller: controller)` or `PlatformWebViewWidget(...)`, and avoid recreating the controller in `build`.
 5. If you need to enable debugging, handle SSL errors, geolocation authorization, or platform permission requests, obtain the OpenHarmony platform implementation through `controller.platform` and then call the corresponding extension APIs.
 6. When integrating into an application, declare at least `ohos.permission.INTERNET` in the OpenHarmony module. If the page involves geolocation, camera, or microphone access, you also need to declare the corresponding system permissions.
+7. The triggering semantics of `onNavigationRequest` depend on the device API version: devices supporting `setNavigationThrottle` (API 26.1+) decide navigations asynchronously through `NavigationThrottle` (aligned with iOS), while earlier devices fall back to synchronous main-frame interception (aligned with Android). See [PlatformNavigationDelegate](#PlatformNavigationDelegate) for details.
 
 ## API Reference
 
@@ -336,12 +337,25 @@ class _SimpleWebViewPageState extends State<SimpleWebViewPage> {
 
 #### PlatformNavigationDelegate
 
-| Name    | Description                      | Type                | ohos Support |
-| ------- | -------------------------------- | ------------------- | ------------ |
-| params  | URI of the request               | Uri                 | yes          |
-| method  | HTTP method used for the request | LoadRequestMethod   | yes          |
-| headers | Request headers                  | Map<String, String> | yes          |
-| body    | HTTP request body                | Uint8List?          | yes          |
+| Name | Description | return | ohos Support |
+| --- | --- | --- | --- |
+| setOnNavigationRequest | Sets the navigation decision callback; triggering semantics vary by device API version, see the notes below | Future<void> | yes |
+| setOnPageStarted | Sets the page started callback | Future<void> | yes |
+| setOnPageFinished | Sets the page finished callback | Future<void> | yes |
+| setOnHttpError | Sets the HTTP response error callback | Future<void> | yes |
+| setOnProgress | Sets the loading progress callback | Future<void> | yes |
+| setOnWebResourceError | Sets the resource error callback | Future<void> | yes |
+| setOnUrlChange | Sets the URL change callback | Future<void> | yes |
+| setOnHttpAuthRequest | Sets the HTTP authentication callback | Future<void> | yes |
+| setOnSSlAuthError | Sets the recoverable SSL error callback | Future<void> | yes |
+
+On OpenHarmony, the navigation decision callback registered by `setOnNavigationRequest` (i.e. `NavigationDelegate.onNavigationRequest` on the application side) has device-dependent triggering semantics:
+
+- On devices that support `WebviewController.setNavigationThrottle` (API 26.1+), navigation interception is decided asynchronously through the ArkWeb `NavigationThrottle`, matching iOS' `decidePolicyForNavigationAction`: navigations approved by returning `NavigationDecision.navigate` resume as-is with their original POST body/referrer and other request context (the Dart side no longer re-loads the URL); server redirects and programmatic `loadRequest`/`reload` also trigger the callback; forward/back history navigations (`goBack`/`goForward`) do not trigger the callback; sub-frame (iframe) navigations also trigger the callback.
+- On earlier devices (without `setNavigationThrottle`), the plugin falls back to the previous synchronous interception flow, in which only main-frame navigations trigger the callback (aligned with Android): approved navigations are re-loaded by the Dart side via `loadRequest`, so the POST body and request context are lost, and server redirects and programmatic loads do not trigger the callback.
+- When no callback is registered, navigations always proceed; a decision-channel error is treated as cancellation (matching how iOS maps channel errors to Cancel). If the WebView is released while a decision is still pending, the late decision is silently dropped instead of crashing.
+
+Neither path introduces new APIs; the Dart usage stays identical to Android/iOS.
 
 #### WebViewPermissionRequest
 

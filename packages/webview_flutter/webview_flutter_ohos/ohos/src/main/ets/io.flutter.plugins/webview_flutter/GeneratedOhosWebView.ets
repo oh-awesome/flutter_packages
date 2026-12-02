@@ -2109,6 +2109,32 @@ export abstract class WebViewClientFlutterApi {
     );
   }
 
+  requestLoadingWithDecision(
+    instanceIdArg: number,
+    webViewInstanceIdArg: number,
+    requestArg: WebResourceRequestData,
+    callback: Reply<boolean>
+  ): void {
+    const channel: BasicMessageChannel<Object> = new BasicMessageChannel<Object>(
+      this.binaryMessenger,
+      'dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision',
+      WebViewClientFlutterApi.getCodec()
+    );
+    channel.send(
+      [instanceIdArg, webViewInstanceIdArg, requestArg],
+      (channelReply: Object) => {
+        // The Dart message handler replies with a single-element array on
+        // success ([value]) or an error envelope ([code, message, details]).
+        const replyList: Object[] = channelReply as Object[];
+        if (replyList != null && replyList.length === 1) {
+          callback.reply(replyList[0] as boolean);
+        } else {
+          callback.reply(null);
+        }
+      }
+    );
+  }
+
   doUpdateVisitedHistory(
     instanceIdArg: number,
     webViewInstanceIdArg: number,

@@ -232,6 +232,67 @@ void main() {
       expect(receivedUrl, 'https://example.com');
     });
 
+    test('requestLoadingWithDecision should forward the converted request '
+        'and return the decision of the callback', () async {
+      final InstanceManager manager = _newManager();
+      ohos_webview.WebResourceRequest? receivedRequest;
+      final client = ohos_webview.WebViewClient.detached(
+        requestLoadingWithDecision:
+            (ohos_webview.WebView webView, ohos_webview.WebResourceRequest request) {
+          receivedRequest = request;
+          return Future<bool>.value(false);
+        },
+      );
+      manager.addHostCreatedInstance(client, 11);
+      manager.addHostCreatedInstance(ohos_webview.WebView.detached(), 12);
+
+      final bool decision =
+          await WebViewClientFlutterApiImpl(instanceManager: manager)
+              .requestLoadingWithDecision(
+        11,
+        12,
+        pigeon.WebResourceRequestData(
+          url: 'https://example.com',
+          isForMainFrame: true,
+          isRedirect: true,
+          hasGesture: true,
+          method: 'GET',
+          requestHeaders: <String?, String?>{},
+        ),
+      );
+
+      expect(decision, false);
+      expect(receivedRequest?.url, 'https://example.com');
+      expect(receivedRequest?.isForMainFrame, true);
+      expect(receivedRequest?.isRedirect, true);
+      expect(receivedRequest?.hasGesture, true);
+      expect(receivedRequest?.method, 'GET');
+    });
+
+    test('requestLoadingWithDecision should return true when no callback is '
+        'registered', () async {
+      final InstanceManager manager = _newManager();
+      final client = ohos_webview.WebViewClient.detached();
+      manager.addHostCreatedInstance(client, 11);
+      manager.addHostCreatedInstance(ohos_webview.WebView.detached(), 12);
+
+      final bool decision =
+          await WebViewClientFlutterApiImpl(instanceManager: manager)
+              .requestLoadingWithDecision(
+        11,
+        12,
+        pigeon.WebResourceRequestData(
+          url: 'https://example.com',
+          isForMainFrame: true,
+          hasGesture: false,
+          method: 'GET',
+          requestHeaders: <String?, String?>{},
+        ),
+      );
+
+      expect(decision, true);
+    });
+
     test('urlLoading should forward the url to the WebViewClient callback', () {
       final InstanceManager manager = _newManager();
       String? receivedUrl;

@@ -1845,6 +1845,9 @@ abstract class WebViewClientFlutterApi {
   void requestLoading(
       int instanceId, int webViewInstanceId, WebResourceRequestData request);
 
+  Future<bool> requestLoadingWithDecision(
+      int instanceId, int webViewInstanceId, WebResourceRequestData request);
+
   void urlLoading(int instanceId, int webViewInstanceId, String url);
 
   void doUpdateVisitedHistory(
@@ -2010,6 +2013,40 @@ abstract class WebViewClientFlutterApi {
           api.requestLoading(
               arg_instanceId!, arg_webViewInstanceId!, arg_request!);
           return;
+        });
+      }
+    }
+    {
+      final BasicMessageChannel<Object?> channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision',
+          codec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        channel.setMessageHandler(null);
+      } else {
+        channel.setMessageHandler((Object? message) async {
+          assert(message != null,
+              'Argument for dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision was null.');
+          final List<Object?> args = (message as List<Object?>?)!;
+          final int? arg_instanceId = (args[0] as int?);
+          assert(arg_instanceId != null,
+              'Argument for dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision was null, expected non-null int.');
+          final int? arg_webViewInstanceId = (args[1] as int?);
+          assert(arg_webViewInstanceId != null,
+              'Argument for dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision was null, expected non-null int.');
+          final WebResourceRequestData? arg_request =
+              (args[2] as WebResourceRequestData?);
+          assert(arg_request != null,
+              'Argument for dev.flutter.pigeon.webview_flutter_ohos.WebViewClientFlutterApi.requestLoadingWithDecision was null, expected non-null WebResourceRequestData.');
+          try {
+            final bool output = await api.requestLoadingWithDecision(
+                arg_instanceId!, arg_webViewInstanceId!, arg_request!);
+            return <Object?>[output];
+          } on PlatformException catch (e) {
+            return <Object?>[e.code, e.message, e.details];
+          } catch (e) {
+            return <Object?>['error', e.toString(), null];
+          }
         });
       }
     }

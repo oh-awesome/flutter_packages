@@ -17,7 +17,7 @@ import {
 import { HttpAuthHandlerFlutterApiImpl } from './HttpAuthHandlerFlutterApiImpl';
 import { SslErrorHandlerFlutterApiImpl } from './SslErrorHandlerFlutterApiImpl';
 import { InstanceManager } from './InstanceManager';
-import { WebViewClient } from './WebViewClientHostApiImpl';
+import { ThrottleNavigationInfo, WebViewClient } from './WebViewClientHostApiImpl';
 import { WebViewFlutterApiImpl } from './WebViewFlutterApiImpl';
 import { WebViewHostApiImpl, WebViewPlatformView } from './WebViewHostApiImpl';
 
@@ -64,6 +64,29 @@ export class WebViewClientFlutterApiImpl extends WebViewClientFlutterApi {
       .setHasGesture(request.isRequestGesture())
       .setMethod(request.getRequestMethod())
       .setRequestHeaders(WebViewClientFlutterApiImpl.toWebHeadersMap(request.getRequestHeader()))
+      .build();
+  }
+
+  /**
+   * Builds a [WebResourceRequestData] from a `web_webview.NavigationInfo`.
+   *
+   * `info` is typed as the local structural [ThrottleNavigationInfo] to stay
+   * compatible with compile SDKs that don't declare the NavigationThrottle
+   * API (API 26.1+).
+   */
+  static createWebResourceRequestDataFromNavigationInfo(info: ThrottleNavigationInfo): WebResourceRequestData {
+    const url: string = info?.url ?? '';
+    const isMainFrame: boolean = info?.isMainFrame === true;
+    const isRedirect: boolean = info?.isRedirect === true;
+    const hasUserGesture: boolean = info?.hasUserGesture === true;
+    const requestMethod: string = info?.requestMethod ?? 'GET';
+    return WebResourceRequestData.Builder()
+      .setUrl(url)
+      .setIsForMainFrame(isMainFrame)
+      .setIsRedirect(isRedirect)
+      .setHasGesture(hasUserGesture)
+      .setMethod(requestMethod)
+      .setRequestHeaders(new Map<string, string>())
       .build();
   }
 
@@ -146,6 +169,23 @@ export class WebViewClientFlutterApiImpl extends WebViewClientFlutterApi {
       this.getIdentifierForClient(webViewClient),
       webViewIdentifier,
       WebViewClientFlutterApiImpl.createWebResourceRequestData(request),
+      callback
+    )
+  }
+
+  requestLoadingWithDecisionImpl(
+    webViewClient: WebViewClient,
+    webView: WebViewPlatformView,
+    request: WebResourceRequestData,
+    callback: Reply<boolean>
+  ) {
+    this.webViewFlutterApi.create(webView, this.emptyReply);
+    const webViewIdentifier: number = this.instanceManager.getIdentifier(webView);
+
+    this.requestLoadingWithDecision(
+      this.getIdentifierForClient(webViewClient),
+      webViewIdentifier,
+      request,
       callback
     )
   }

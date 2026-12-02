@@ -79,6 +79,10 @@ class OhosWebViewProxy {
       ohos_webview.WebView webView,
       ohos_webview.WebResourceRequest request,
     )? requestLoading,
+    Future<bool> Function(
+      ohos_webview.WebView webView,
+      ohos_webview.WebResourceRequest request,
+    )? requestLoadingWithDecision,
     void Function(ohos_webview.WebView webView, String url)? urlLoading,
     void Function(ohos_webview.WebView webView, String url, bool isReload)?
         doUpdateVisitedHistory,

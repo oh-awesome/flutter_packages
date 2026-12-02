@@ -377,6 +377,139 @@ void main() {
     );
 
     test(
+      'requestLoadingWithDecision should return true when onNavigationRequest is not specified',
+      () async {
+        final ohosNavigationDelegate = OhosNavigationDelegate(
+          OhosNavigationDelegateCreationParams
+              .fromPlatformNavigationDelegateCreationParams(
+            const PlatformNavigationDelegateCreationParams(),
+          ),
+        );
+
+        final bool decision = await ohosNavigationDelegate
+            .ohosWebViewClient.requestLoadingWithDecision!(
+          TestWebView(),
+          ohos_webview.WebResourceRequest(
+            url: 'https://www.google.com',
+            isForMainFrame: true,
+            isRedirect: true,
+            hasGesture: true,
+            method: 'GET',
+            requestHeaders: const <String, String>{},
+          ),
+        );
+
+        expect(decision, true);
+      },
+    );
+
+    test(
+      'requestLoadingWithDecision should return false when onNavigationRequest returns prevent',
+      () async {
+        final ohosNavigationDelegate = OhosNavigationDelegate(
+          OhosNavigationDelegateCreationParams
+              .fromPlatformNavigationDelegateCreationParams(
+            const PlatformNavigationDelegateCreationParams(),
+          ),
+        );
+
+        late final NavigationRequest callbackNavigationRequest;
+        await ohosNavigationDelegate.setOnNavigationRequest((
+          NavigationRequest navigationRequest,
+        ) {
+          callbackNavigationRequest = navigationRequest;
+          return NavigationDecision.prevent;
+        });
+
+        final bool decision = await ohosNavigationDelegate
+            .ohosWebViewClient.requestLoadingWithDecision!(
+          TestWebView(),
+          ohos_webview.WebResourceRequest(
+            url: 'https://www.google.com',
+            isForMainFrame: true,
+            isRedirect: true,
+            hasGesture: true,
+            method: 'GET',
+            requestHeaders: const <String, String>{},
+          ),
+        );
+
+        expect(decision, false);
+        expect(callbackNavigationRequest.url, 'https://www.google.com');
+        expect(callbackNavigationRequest.isMainFrame, true);
+      },
+    );
+
+    test(
+      'requestLoadingWithDecision should return true when onNavigationRequest returns navigate',
+      () async {
+        final ohosNavigationDelegate = OhosNavigationDelegate(
+          OhosNavigationDelegateCreationParams
+              .fromPlatformNavigationDelegateCreationParams(
+            const PlatformNavigationDelegateCreationParams(),
+          ),
+        );
+
+        await ohosNavigationDelegate.setOnNavigationRequest((
+          NavigationRequest navigationRequest,
+        ) {
+          return NavigationDecision.navigate;
+        });
+
+        final bool decision = await ohosNavigationDelegate
+            .ohosWebViewClient.requestLoadingWithDecision!(
+          TestWebView(),
+          ohos_webview.WebResourceRequest(
+            url: 'https://www.google.com',
+            isForMainFrame: false,
+            isRedirect: true,
+            hasGesture: false,
+            method: 'POST',
+            requestHeaders: const <String, String>{},
+          ),
+        );
+
+        expect(decision, true);
+      },
+    );
+
+    test(
+      'requestLoadingWithDecision should await an async onNavigationRequest decision',
+      () async {
+        final ohosNavigationDelegate = OhosNavigationDelegate(
+          OhosNavigationDelegateCreationParams
+              .fromPlatformNavigationDelegateCreationParams(
+            const PlatformNavigationDelegateCreationParams(),
+          ),
+        );
+
+        await ohosNavigationDelegate.setOnNavigationRequest((
+          NavigationRequest navigationRequest,
+        ) async {
+          return Future<NavigationDecision>.delayed(
+            const Duration(milliseconds: 10),
+            () => NavigationDecision.prevent,
+          );
+        });
+
+        final bool decision = await ohosNavigationDelegate
+            .ohosWebViewClient.requestLoadingWithDecision!(
+          TestWebView(),
+          ohos_webview.WebResourceRequest(
+            url: 'https://www.google.com',
+            isForMainFrame: true,
+            isRedirect: true,
+            hasGesture: true,
+            method: 'GET',
+            requestHeaders: const <String, String>{},
+          ),
+        );
+
+        expect(decision, false);
+      },
+    );
+
+    test(
       'onNavigationRequest from urlLoading should not be called when loadUrlCallback is not specified',
       () {
         final ohosNavigationDelegate = OhosNavigationDelegate(
