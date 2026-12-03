@@ -68,7 +68,9 @@ export class WebViewClientImpl implements WebViewClient {
 
   shouldOverrideUrlLoading(view: WebViewPlatformView, request: WebResourceRequest): boolean {
     this.flutterApi.requestLoadingImpl(this, view, request, this.emptyReply);
-    return this.returnValueForShouldOverrideUrlLoading;
+    // The client is only allowed to stop navigations that target the main frame because
+    // overridden URLs are passed to `loadUrl` and `loadUrl` cannot load a subframe.
+    return request.isMainFrame() && this.returnValueForShouldOverrideUrlLoading;
   }
 
   doUpdateVisitedHistory(view: WebViewPlatformView, url: string, isReload: boolean) {
