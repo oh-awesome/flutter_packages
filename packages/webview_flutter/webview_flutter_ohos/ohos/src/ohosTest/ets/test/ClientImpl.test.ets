@@ -171,6 +171,25 @@ export default function clientImplTest() {
       expect(messenger.hasSentTo(CHANNEL_PREFIX + 'WebViewClientFlutterApi.requestLoading')).assertTrue();
     })
 
+    it('webViewClientShouldOverrideUrlLoadingSubFrameIsNeverIntercepted', 0, () => {
+      const messenger: MockBinaryMessenger = new MockBinaryMessenger();
+      const manager: InstanceManager = newManager();
+      const client: WebViewClientImpl =
+        new WebViewClientImpl(new WebViewClientFlutterApiImpl(messenger, manager));
+      manager.addHostCreatedInstance(client);
+      const view: FakeWebViewPlatformView = new FakeWebViewPlatformView(messenger, manager);
+      const request: FakeWebResourceRequest = new FakeWebResourceRequest();
+      request.mainFrame = false;
+      // A subframe navigation can never be intercepted, even when the
+      // synchronous return value says the WebView should abort loading.
+      client.setReturnValueForShouldOverrideUrlLoading(true);
+      expect(client.shouldOverrideUrlLoading(
+        view, request as Object as WebResourceRequest
+      )).assertFalse();
+      // The request is still forwarded to Dart via requestLoading.
+      expect(messenger.hasSentTo(CHANNEL_PREFIX + 'WebViewClientFlutterApi.requestLoading')).assertTrue();
+    })
+
     it('webViewClientOnReceivedErrorNotifiesDart', 0, () => {
       const messenger: MockBinaryMessenger = new MockBinaryMessenger();
       const manager: InstanceManager = newManager();
