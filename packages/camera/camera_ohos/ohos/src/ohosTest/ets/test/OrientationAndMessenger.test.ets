@@ -148,34 +148,24 @@ export default function orientationAndMessengerTest() {
       expect(messenger.sendCount).assertEqual(1);
     });
 
-    it('deviceOrientationManager_photoAnglesBackCamera', 0, () => {
-      // Formula: (angle + sensorOrientation + 270) % 360.
-      const manager: DeviceOrientationManager = new DeviceOrientationManager(
+    it('deviceOrientationManager_captureRotationDegreeMapsOrientationToUiDegrees', 0, () => {
+      // getPhotoRotation expects a pure UI degree; the system compensates the
+      // camera lens angle internally, so the mapping is independent of lens
+      // facing and sensor orientation.
+      const backSensor90: DeviceOrientationManager = new DeviceOrientationManager(
         makeFakeAbility(), new DartMessenger(new MockBinaryMessenger()), false, 90);
+      expect(backSensor90.getCaptureRotationDegree(DeviceOrientation.PORTRAIT_UP)).assertEqual(0);
+      expect(backSensor90.getCaptureRotationDegree(DeviceOrientation.LANDSCAPE_LEFT)).assertEqual(90);
+      expect(backSensor90.getCaptureRotationDegree(DeviceOrientation.PORTRAIT_DOWN)).assertEqual(180);
+      expect(backSensor90.getCaptureRotationDegree(DeviceOrientation.LANDSCAPE_RIGHT)).assertEqual(270);
 
-      expect(manager.getPhotoOrientation(DeviceOrientation.PORTRAIT_UP)).assertEqual(90);
-      expect(manager.getPhotoOrientation(DeviceOrientation.PORTRAIT_DOWN)).assertEqual(270);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_LEFT)).assertEqual(0);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_RIGHT)).assertEqual(180);
-    });
-
-    it('deviceOrientationManager_photoAnglesFrontCamera', 0, () => {
-      const manager: DeviceOrientationManager = new DeviceOrientationManager(
-        makeFakeAbility(), new DartMessenger(new MockBinaryMessenger()), true, 90);
-
-      // Landscape angles swap for the front lens.
-      expect(manager.getPhotoOrientation(DeviceOrientation.PORTRAIT_UP)).assertEqual(90);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_LEFT)).assertEqual(180);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_RIGHT)).assertEqual(0);
-    });
-
-    it('deviceOrientationManager_photoAngleWrapsWithZeroSensor', 0, () => {
-      const manager: DeviceOrientationManager = new DeviceOrientationManager(
-        makeFakeAbility(), new DartMessenger(new MockBinaryMessenger()), false, 0);
-      expect(manager.getPhotoOrientation(DeviceOrientation.PORTRAIT_UP)).assertEqual(0);
-      expect(manager.getPhotoOrientation(DeviceOrientation.PORTRAIT_DOWN)).assertEqual(180);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_LEFT)).assertEqual(270);
-      expect(manager.getPhotoOrientation(DeviceOrientation.LANDSCAPE_RIGHT)).assertEqual(90);
+      // Same mapping for the front lens with a different sensor orientation.
+      const frontSensor270: DeviceOrientationManager = new DeviceOrientationManager(
+        makeFakeAbility(), new DartMessenger(new MockBinaryMessenger()), true, 270);
+      expect(frontSensor270.getCaptureRotationDegree(DeviceOrientation.PORTRAIT_UP)).assertEqual(0);
+      expect(frontSensor270.getCaptureRotationDegree(DeviceOrientation.LANDSCAPE_LEFT)).assertEqual(90);
+      expect(frontSensor270.getCaptureRotationDegree(DeviceOrientation.PORTRAIT_DOWN)).assertEqual(180);
+      expect(frontSensor270.getCaptureRotationDegree(DeviceOrientation.LANDSCAPE_RIGHT)).assertEqual(270);
     });
 
     it('deviceOrientationManager_videoAnglesBackAndFront', 0, () => {
@@ -195,13 +185,11 @@ export default function orientationAndMessengerTest() {
         .assertEqual((-90 + 270 + 360) % 360);
     });
 
-    it('deviceOrientationManager_missingArgumentReturnsLastUiOrientation', 0, () => {
+    it('deviceOrientationManager_lastUiOrientationDefaultsToPortraitUp', 0, () => {
       const manager: DeviceOrientationManager = new DeviceOrientationManager(
         makeFakeAbility(), new DartMessenger(new MockBinaryMessenger()), false, 90);
-      // start() never ran, so lastOrientation keeps its PORTRAIT_UP initial value
-      // and the undefined-argument branch returns it as-is (not an angle).
+      // start() never ran, so lastOrientation keeps its PORTRAIT_UP initial value.
       expect(manager.getLastUIOrientation()).assertEqual(DeviceOrientation.PORTRAIT_UP);
-      expect(manager.getPhotoOrientation(undefined)).assertEqual(DeviceOrientation.PORTRAIT_UP);
     });
 
     it('deviceOrientationManager_getUIOrientationMapsDisplayRotation', 0, () => {
