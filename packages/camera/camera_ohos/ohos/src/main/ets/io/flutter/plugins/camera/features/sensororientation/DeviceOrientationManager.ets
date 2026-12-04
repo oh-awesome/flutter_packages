@@ -79,29 +79,29 @@ export class DeviceOrientationManager {
     this.started = false;
   }
 
-  public getPhotoOrientation(orientation?: DeviceOrientation) {
-    if (orientation === undefined) {
-      return this.lastOrientation;
-    }
-    let angle: number = 0;
-    if (orientation == null) {
-      orientation = this.getUIOrientation();
-    }
+  /**
+   * Maps a locked capture orientation to the pure UI-relative degree that
+   * `photoOutput.getPhotoRotation(deviceDegree)` expects: the OHOS camera kit
+   * (API 12+) combines this degree with the camera lens angle internally, so
+   * the sensor orientation must not be re-added here (doing so rotated locked
+   * photos by 90 degrees on 90-degree sensor devices). The mapping matches the
+   * CameraX plugin's setTargetRotation Surface.rotation constants and the
+   * unlocked path's getDeviceDegree() (portrait hold = 0).
+   */
+  public getCaptureRotationDegree(orientation: DeviceOrientation): number {
     switch (orientation) {
       case DeviceOrientation.PORTRAIT_UP:
-        angle = 90;
-        break;
-      case DeviceOrientation.PORTRAIT_DOWN:
-        angle = 270;
-        break;
+        return 0;
       case DeviceOrientation.LANDSCAPE_LEFT:
-        angle = this.isFrontFacing ? 180 : 0;
-        break;
+        return 90;
+      case DeviceOrientation.PORTRAIT_DOWN:
+        return 180;
       case DeviceOrientation.LANDSCAPE_RIGHT:
-        angle = this.isFrontFacing ? 0 : 180;
-        break;
+        return 270;
+      default:
+        // Unreachable for the enum domain; guards against unexpected values.
+        throw new Error('Unsupported orientation: ' + (orientation as string));
     }
-    return (angle + this.sensorOrientation + 270) % 360;
   }
 
 
