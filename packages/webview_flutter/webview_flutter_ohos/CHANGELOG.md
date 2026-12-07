@@ -2,6 +2,18 @@
 
 ### Added
 
+* Navigation requests intercepted by `onNavigationRequest` are now decided
+  asynchronously through the ArkWeb `NavigationThrottle` (API 26.1+), aligning
+  with iOS' `decidePolicyForNavigationAction`: approved navigations resume
+  with their original POST body/referrer/request context instead of being
+  re-loaded, and server redirects plus programmatic `loadUrl`/`reload` also
+  consult the callback. Back/forward history navigations are no longer
+  consulted, matching iOS. Devices without `setNavigationThrottle` fall back
+  to the previous behavior. No new API is introduced; the Dart surface stays
+  identical to Android/iOS.
+* Fixes a potential crash when the WebView is released while an
+  `onNavigationRequest` decision is still pending: the late Dart decision is
+  dropped instead of calling into the destroyed Web component.
 * Enables the "offline Web component" keep-alive by default: disposing the
   widget no longer destroys the native Web component. A re-mounted controller
   re-attaches it instantly and keeps page state (JS context, scroll position,

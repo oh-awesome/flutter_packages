@@ -16,7 +16,14 @@ import { InstanceManager } from './InstanceManager'
 import { BinaryMessenger } from '@ohos/flutter_ohos/src/main/ets/plugin/common/BinaryMessenger';
 import common from '@ohos.app.ability.common'
 import { WebChromeClient } from './WebChromeClientHostApiImpl'
-import { WebViewClient } from './WebViewClientHostApiImpl'
+import {
+  NAVIGATION_THROTTLE_ACTION_CANCEL,
+  NAVIGATION_THROTTLE_ACTION_PROCEED,
+  PAGE_TRANSITION_FORWARD_BACK,
+  ThrottleDeferCallback,
+  ThrottleNavigationInfo,
+  WebViewClient
+} from './WebViewClientHostApiImpl'
 import { WebSettings } from './WebSettingsHostApiImpl'
 import { DynamicUtils } from "./DynamicUtils"
 import { DownloadListener } from './DownloadListenerFlutterApiImpl'
@@ -28,6 +35,33 @@ import window from '@ohos.window'
 import display from '@ohos.display'
 
 const TAG: string = "WebViewHostApiImpl";
+
+/**
+ * Structural type of `web_webview.NavigationThrottle` (API 26.1+).
+ *
+ * Declared with the local structural [ThrottleNavigationInfo] /
+ * [ThrottleDeferCallback] parameter types (instead of the `web_webview`
+ * types) so this file compiles against SDK typings that don't declare the
+ * NavigationThrottle API. Callbacks that are not implemented default to
+ * PROCEED, so only the intercepted phases are declared.
+ */
+interface NavigationThrottleHandler {
+  willStartRequest: (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback) => number;
+  willRedirectRequest: (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback) => number;
+}
+
+/**
+ * Structural type of `web_webview.WebviewController` restricted to
+ * `setNavigationThrottle` (API 26.1+).
+ *
+ * The controller is cast to this type (via `Object`) so the member access
+ * compiles against SDK typings that don't declare the NavigationThrottle
+ * API; the runtime `typeof` check in [setupNavigationThrottle] keeps devices
+ * without the API on the legacy `onOverrideUrlLoading` flow.
+ */
+interface ThrottleCapableController {
+  setNavigationThrottle(throttle: NavigationThrottleHandler): void;
+}
 
 class EmptyDownloadListener implements DownloadListener {
   onDownloadStart(
@@ -595,6 +629,18 @@ export class WebViewPlatformView extends PlatformView {
 
   private controllerAttached: boolean = false;
 
+  /**
+   * Whether the `web_webview.NavigationThrottle` (API 26.1+) has been
+   * successfully installed on the controller.
+   *
+   * When true, navigation decisions are made asynchronously through the
+   * NavigationThrottle callbacks (matching iOS'
+   * `decidePolicyForNavigationAction`) and `onOverrideUrlLoading` no longer
+   * blocks navigations. When false (older API versions), the legacy
+   * `onOverrideUrlLoading` flow is used.
+   */
+  private navigationThrottleMode: boolean = false;
+
   private onDisposeCallback?: () => void;
 
   private rotation: number = 0;
@@ -710,12 +756,98 @@ export class WebViewPlatformView extends PlatformView {
     if(request.getRequestUrl() == 'loaded:///'){
       return true;
     }
+    if (this.navigationThrottleMode) {
+      // The NavigationThrottle is installed: let the navigation continue to
+      // the NavigationThrottle callbacks, which make the asynchronous
+      // navigation decision (like iOS' decidePolicyForNavigationAction).
+      return false;
+    }
 
     if (this.webViewClient) {
       return this.webViewClient.shouldOverrideUrlLoading(this, request);
     }
 
     return false;
+  }
+
+  /**
+   * Installs the `web_webview.NavigationThrottle` (API 26.1+) on the
+   * controller to intercept navigations.
+   *
+   * When available, navigation requests are decided asynchronously (DEFER,
+   * then proceed/cancel), matching the behavior of iOS'
+   * `decidePolicyForNavigationAction`. On API versions without
+   * `setNavigationThrottle`, the legacy `onOverrideUrlLoading` flow (block the
+   * navigation and let Dart re-load approved URLs) is kept as fallback.
+   */
+  private setupNavigationThrottle(): void {
+    // Cast through Object to the structural [ThrottleCapableController] so
+    // the member access compiles against SDK typings that don't declare
+    // setNavigationThrottle (API 26.1+); the runtime check below detects
+    // devices that don't provide it.
+    const controller: ThrottleCapableController = this.controller as Object as ThrottleCapableController;
+    if (typeof controller?.setNavigationThrottle !== 'function') {
+      // NavigationThrottle (API 26.1+) is unavailable on this device.
+      return;
+    }
+    try {
+      const throttle: NavigationThrottleHandler = {
+        willStartRequest: (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback): number => {
+          return this.onWillStartNavigation(info, deferThrottleCallback);
+        },
+        willRedirectRequest: (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback): number => {
+          return this.onWillRedirectNavigation(info, deferThrottleCallback);
+        }
+      };
+      controller.setNavigationThrottle(throttle);
+      this.navigationThrottleMode = true;
+      Log.i(TAG, 'NavigationThrottle installed');
+    } catch (err) {
+      Log.e(TAG, 'setNavigationThrottle err = ' + err);
+    }
+  }
+
+  public onWillStartNavigation = (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback): number => {
+    // Use-after-dispose guard: deny navigation for a destroyed view instead
+    // of consulting the released client. See onDownloadStart.
+    if (this.isDisposed) {
+      return NAVIGATION_THROTTLE_ACTION_CANCEL;
+    }
+    Log.i(TAG, 'willStartRequest info = ' + JSON.stringify(info))
+    // Internal sentinel URL used by `loadData`; never routed to Dart.
+    // Preserves the historical `onOverrideUrlLoading` behavior.
+    if (info?.url === 'loaded:///') {
+      return NAVIGATION_THROTTLE_ACTION_CANCEL;
+    }
+    // iOS does not consult `decidePolicyForNavigationAction` for history
+    // (back/forward) navigations; skip them to match its behavior.
+    const pageTransition: number = info?.pageTransition ?? 0;
+    if ((pageTransition & PAGE_TRANSITION_FORWARD_BACK) !== 0) {
+      return NAVIGATION_THROTTLE_ACTION_PROCEED;
+    }
+    if (this.webViewClient) {
+      return this.webViewClient.shouldOverrideUrlLoadingThrottled(this, info, deferThrottleCallback);
+    }
+    return NAVIGATION_THROTTLE_ACTION_PROCEED;
+  }
+
+  public onWillRedirectNavigation = (info: ThrottleNavigationInfo, deferThrottleCallback: ThrottleDeferCallback): number => {
+    // Use-after-dispose guard: see onWillStartNavigation.
+    if (this.isDisposed) {
+      return NAVIGATION_THROTTLE_ACTION_CANCEL;
+    }
+    Log.i(TAG, 'willRedirectRequest info = ' + JSON.stringify(info))
+    // iOS also consults `onNavigationRequest` for server redirects
+    // (`decidePolicyForNavigationAction` fires for every navigation action),
+    // but not for history (back/forward) navigations.
+    const pageTransition: number = info?.pageTransition ?? 0;
+    if ((pageTransition & PAGE_TRANSITION_FORWARD_BACK) !== 0) {
+      return NAVIGATION_THROTTLE_ACTION_PROCEED;
+    }
+    if (this.webViewClient) {
+      return this.webViewClient.shouldOverrideUrlLoadingThrottled(this, info, deferThrottleCallback);
+    }
+    return NAVIGATION_THROTTLE_ACTION_PROCEED;
   }
 
   onRefreshAccessedHistory = (event: ESObject) => {
@@ -935,6 +1067,9 @@ export class WebViewPlatformView extends PlatformView {
       this.setCustomUserAgent(this.userAgentString);
       this.controller.refresh();
     }
+    // Must be installed before the first navigation starts so that the
+    // initial load is also intercepted.
+    this.setupNavigationThrottle();
     this.controllerAttached = true;
     this.reRegisterJavaScriptChannels();
     // After the Web component is (re)created and bound to a controller,
@@ -1222,6 +1357,19 @@ export class WebViewPlatformView extends PlatformView {
       this.onDisposedCallback();
       this.onDisposedCallback = null;
     }
+  }
+
+  /**
+   * Whether [release] has run for this view: the Web component was
+   * destroyed and this view will never be displayed again.
+   *
+   * Asynchronous callbacks that can still fire after the release (e.g. the
+   * pending NavigationThrottle decision reply, delivered by the Pigeon
+   * channel independently of the Web component lifecycle) use this to drop
+   * events instead of calling into the destroyed Web component.
+   */
+  isReleased(): boolean {
+    return this.isDisposed;
   }
 
   getPlatformViewVisibleAreaEventOptions(): PlatformViewVisibleAreaEventOptions {

@@ -236,6 +236,7 @@ if (platformController is OhosWebViewController) {
 4. 页面展示阶段使用 `WebViewWidget(controller: controller)` 或 `PlatformWebViewWidget(...)` 挂载 WebView，不要在 `build` 中重复创建 controller。
 5. 如需开启调试、处理 SSL 错误、地理位置授权或平台权限请求，可通过 `controller.platform` 获取 OpenHarmony 平台实现后调用对应扩展 API。
 6. 业务工程接入时至少需要在 OpenHarmony 模块中声明 `ohos.permission.INTERNET`；若页面涉及定位、摄像头或麦克风，还需要同步声明对应系统权限。
+7. `onNavigationRequest` 的触发语义与设备 API 版本相关：支持 `setNavigationThrottle`（API 26.1+）的设备经 `NavigationThrottle` 异步决策、行为对齐 iOS；低版本设备回退为主框架同步拦截、行为对齐 Android。详见 [PlatformNavigationDelegate](#PlatformNavigationDelegate)。
 
 ## 接口说明
 ###  API
@@ -508,7 +509,7 @@ if (platformController is OhosWebViewController) {
 
 | Name | Description | return | ohos Support |
 | --- | --- | --- | --- |
-| setOnNavigationRequest | 设置导航决策回调 | Future<void> | yes |
+| setOnNavigationRequest | 设置导航决策回调；触发语义随设备 API 版本而不同，见下方说明 | Future<void> | yes |
 | setOnPageStarted | 设置页面开始回调 | Future<void> | yes |
 | setOnPageFinished | 设置页面完成回调 | Future<void> | yes |
 | setOnHttpError | 设置 HTTP 响应错误回调 | Future<void> | yes |
@@ -517,6 +518,24 @@ if (platformController is OhosWebViewController) {
 | setOnUrlChange | 设置 URL 变化回调 | Future<void> | yes |
 | setOnHttpAuthRequest | 设置 HTTP 回调 | Future<void> | yes |
 | setOnSSlAuthError | 设置可恢复 SSL 错误回调 | Future<void> | yes |
+
+在 OpenHarmony 上，`setOnNavigationRequest` 注册的导航决策回调（应用侧即
+`NavigationDelegate.onNavigationRequest`）的触发语义与设备能力相关：
+
+- 设备支持 `WebviewController.setNavigationThrottle`（API 26.1+）时，导航拦截经
+  ArkWeb `NavigationThrottle` 异步决策，行为对齐 iOS 的
+  `decidePolicyForNavigationAction`：返回 `NavigationDecision.navigate` 的导航原样
+  恢复，保留 POST body、referrer 等请求上下文，Dart 侧不再重载 URL；服务端重定向
+  与程序化 `loadRequest`/`reload` 同样触发回调；前进/后退历史导航
+  （`goBack`/`goForward`）不触发回调；子框架（iframe）导航同样触发回调。
+- 低版本设备（无 `setNavigationThrottle`）自动回退旧的同步拦截流程，仅主框架导航
+  触发回调（对齐 Android）：放行的导航由 Dart 侧 `loadRequest` 重新加载，POST body
+  与请求上下文会丢失，服务端重定向与程序化加载不触发回调。
+- 未注册回调时导航一律放行；决策通道异常按取消处理（对齐 iOS 将通道错误按
+  Cancel 处理的语义）。若决策挂起期间 WebView 被释放，迟到的决策会被静默丢弃，
+  不会引发崩溃。
+
+两条路径均不新增对外 API，Dart 侧用法与 Android/iOS 保持一致。
 
 #### WebViewPermissionRequest
 

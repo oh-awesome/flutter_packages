@@ -855,6 +855,7 @@ class WebViewClient extends OhosObject {
     this.onReceivedRequestError,
     @Deprecated('Only called on Ohos version < 23.') this.onReceivedError,
     this.requestLoading,
+    this.requestLoadingWithDecision,
     this.urlLoading,
     this.doUpdateVisitedHistory,
     this.onReceivedHttpAuthRequest,
@@ -878,6 +879,7 @@ class WebViewClient extends OhosObject {
     this.onReceivedRequestError,
     @Deprecated('Only called on Ohos version < 23.') this.onReceivedError,
     this.requestLoading,
+    this.requestLoadingWithDecision,
     this.urlLoading,
     this.doUpdateVisitedHistory,
     this.onReceivedHttpAuthRequest,
@@ -992,6 +994,17 @@ class WebViewClient extends OhosObject {
   final void Function(WebView webView, WebResourceRequest request)?
       requestLoading;
 
+  /// When the current [WebView] wants to load a URL and the
+  /// `WebviewController.setNavigationThrottle` (API 26.1+) is available.
+  ///
+  /// Unlike [requestLoading], the return value of this callback decides
+  /// asynchronously whether the paused navigation should proceed (`true`) or
+  /// be cancelled (`false`). The original navigation is resumed or cancelled
+  /// natively and no URL is re-loaded by the Dart side, matching the behavior
+  /// of `WKNavigationDelegate.decidePolicyForNavigationAction` on iOS.
+  final Future<bool> Function(WebView webView, WebResourceRequest request)?
+      requestLoadingWithDecision;
+
   /// When the current [WebView] wants to load a URL.
   ///
   /// The value set by [setSynchronousReturnValueForShouldOverrideUrlLoading]
@@ -1056,6 +1069,7 @@ class WebViewClient extends OhosObject {
       onReceivedRequestError: onReceivedRequestError,
       onReceivedError: onReceivedError,
       requestLoading: requestLoading,
+      requestLoadingWithDecision: requestLoadingWithDecision,
       urlLoading: urlLoading,
       doUpdateVisitedHistory: doUpdateVisitedHistory,
       onReceivedHttpAuthRequest: onReceivedHttpAuthRequest,

@@ -26,8 +26,12 @@ import {
 import {
   WebViewClientHostApiImpl,
   WebViewClientCreator,
-  WebViewClientImpl
+  WebViewClientImpl,
+  NAVIGATION_THROTTLE_ACTION_DEFER
 } from '../../../main/ets/io.flutter.plugins/webview_flutter/WebViewClientHostApiImpl';
+import {
+  WebViewPlatformView
+} from '../../../main/ets/io.flutter.plugins/webview_flutter/WebViewHostApiImpl';
 import {
   WebChromeClientHostApiImpl,
   WebChromeClientCreator
@@ -53,6 +57,30 @@ import { coerce } from '../testmock/MockInstances';
 const CHANNEL_PREFIX: string = 'dev.flutter.pigeon.webview_flutter_ohos.';
 
 class PlainObject {
+}
+
+/** NavigationInfo fake: plain fields matching ThrottleNavigationInfo. */
+class FakeNavigationInfo {
+  public url: string = 'https://example.com/';
+  public isMainFrame: boolean = true;
+  public isRedirect: boolean = false;
+  public hasUserGesture: boolean = true;
+  public requestMethod: string = 'GET';
+  public pageTransition: number = 0;
+}
+
+/** DeferThrottleCallback fake: records the proceed/cancel decisions. */
+class FakeDeferThrottleCallback {
+  public proceedCount: number = 0;
+  public cancelCount: number = 0;
+
+  public proceed(): void {
+    this.proceedCount++;
+  }
+
+  public cancel(): void {
+    this.cancelCount++;
+  }
 }
 
 function newManager(): InstanceManager {
@@ -188,6 +216,56 @@ export default function clientImplTest() {
       )).assertFalse();
       // The request is still forwarded to Dart via requestLoading.
       expect(messenger.hasSentTo(CHANNEL_PREFIX + 'WebViewClientFlutterApi.requestLoading')).assertTrue();
+    })
+
+    it('webViewClientThrottledDefersAndCancelsOnNullReply', 0, () => {
+      const messenger: MockBinaryMessenger = new MockBinaryMessenger();
+      const manager: InstanceManager = newManager();
+      const client: WebViewClientImpl =
+        new WebViewClientImpl(new WebViewClientFlutterApiImpl(messenger, manager));
+      manager.addHostCreatedInstance(client);
+      client.setReturnValueForShouldOverrideUrlLoading(true);
+      const view: FakeWebViewPlatformView = new FakeWebViewPlatformView(messenger, manager);
+      const deferCallback: FakeDeferThrottleCallback = new FakeDeferThrottleCallback();
+      const action: number = client.shouldOverrideUrlLoadingThrottled(
+        view, new FakeNavigationInfo(), deferCallback
+      );
+      expect(action).assertEqual(NAVIGATION_THROTTLE_ACTION_DEFER);
+      expect(messenger.hasSentTo(
+        CHANNEL_PREFIX + 'WebViewClientFlutterApi.requestLoadingWithDecision'
+      )).assertTrue();
+      // The mock messenger replies null synchronously (the channel-error
+      // path); a live view must cancel the deferred navigation to match iOS.
+      expect(deferCallback.cancelCount).assertEqual(1);
+      expect(deferCallback.proceedCount).assertEqual(0);
+    })
+
+    it('webViewClientThrottledDecisionDroppedAfterViewRelease', 0, () => {
+      const messenger: MockBinaryMessenger = new MockBinaryMessenger();
+      const manager: InstanceManager = newManager();
+      const client: WebViewClientImpl =
+        new WebViewClientImpl(new WebViewClientFlutterApiImpl(messenger, manager));
+      manager.addHostCreatedInstance(client);
+      client.setReturnValueForShouldOverrideUrlLoading(true);
+      // A real view is required so release() sets the terminal state that
+      // the decision reply guard reads.
+      const view: WebViewPlatformView = new WebViewPlatformView(messenger, manager);
+      manager.addHostCreatedInstance(view);
+      view.release();
+      const deferCallback: FakeDeferThrottleCallback = new FakeDeferThrottleCallback();
+      // The Dart decision (delivered here by the mock messenger's automatic
+      // null reply) must be dropped for a released view: the deferred
+      // navigation died with the destroyed Web component, so neither
+      // proceed nor cancel may be called and nothing may throw.
+      const action: number = client.shouldOverrideUrlLoadingThrottled(
+        view, new FakeNavigationInfo(), deferCallback
+      );
+      expect(action).assertEqual(NAVIGATION_THROTTLE_ACTION_DEFER);
+      expect(messenger.hasSentTo(
+        CHANNEL_PREFIX + 'WebViewClientFlutterApi.requestLoadingWithDecision'
+      )).assertTrue();
+      expect(deferCallback.proceedCount).assertEqual(0);
+      expect(deferCallback.cancelCount).assertEqual(0);
     })
 
     it('webViewClientOnReceivedErrorNotifiesDart', 0, () => {
