@@ -60,6 +60,7 @@ const FOUR = 4; // format
 const EIGHT = 8; // capacity
 const FOUR_THOUSAND_AND_SIXTY_NINE = 4096; // buffer大小
 
+// Only used to create the image stream's ImageReceiver; unrelated to the format reported to Dart.
 const supportedImageFormats: HashMap<string, image.ImageFormat> = new HashMap();
 supportedImageFormats.set("ycbr422sp", image.ImageFormat.YCBCR_422_SP);
 supportedImageFormats.set("jpeg", image.ImageFormat.JPEG);
@@ -82,6 +83,11 @@ export class Camera implements CameraCaptureStateListener {
   private cameraDevice: camera.CameraDevice | null = null;
   private cameraInput: camera.CameraInput | null = null;
   imageStreamReader: ImageStreamReader | null = null;
+  // True while the live session was built by startImageStream(); CameraApiImpl.stopImageStream
+  // gates its preview restart on this marker so a stop landing on an instance that never had
+  // a stream (e.g. a freshly recreated instance) is a no-op instead of racing that instance's
+  // own (re)build flow.
+  private imageStreamActive: boolean = false;
   private previewOutput: camera.PreviewOutput | null = null; // 第一路预览流
   private previewOutput2: camera.PreviewOutput | null = null; // 第二路预览流
   private pausedPreview: boolean = false; // 暂停预览
@@ -202,17 +208,28 @@ export class Camera implements CameraCaptureStateListener {
       return;
     }
 
+    // The ImageReceiver creation format only decides how the receiver is set up;
+    // it does NOT describe the frames actually delivered by the preview stream.
+    // The reported format defaults to CAMERA_FORMAT_YUV_420_SP here (NV21 on current
+    // devices) and is later updated to the format of the selected preview profile in
+    // startImageStream()/startCapture(), so the value reported to Dart still reflects
+    // the real buffer layout and the Dart-side mapping (type_conversion.dart) can
+    // recognize it.
+    const reportedImageFormat: number = camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP;
     let imageFormat: number = supportedImageFormats.get(imageFormatGroup);
     if (imageFormat == null) {
-      Log.w(TAG, "The selected imageFormatGroup is not supported by ohos. Defaulting to JPEG")
+      Log.w(TAG, 'The selected imageFormatGroup is not supported by ohos. ImageReceiver creation format defaults to JPEG; the image stream reports the actual output format CAMERA_FORMAT_YUV_420_SP.')
       imageFormat = image.ImageFormat.JPEG
     }
-
     this.imageStreamReader = new ImageStreamReader(
       resolutionFeature.getPreviewSize(),
       imageFormat,
-      1
+      1,
+      reportedImageFormat
     )
+    // A reopen always lands in plain photo/video preview; mark any earlier image-stream
+    // mode as ended before rebuilding.
+    this.imageStreamActive = false;
 
     // 增强相机设备获取的错误处理
     this.cameraDevice = CameraUtils.getCameraDevice(this.cameraProperties.getCameraName(), this.cameraManager);
@@ -1101,7 +1118,7 @@ export class Camera implements CameraCaptureStateListener {
 
     } catch (e) {
       Log.d(TAG, "pauseVideoRecording error")
-      result.error("videoRecordingFailed", e.getMessage(), null);
+      result.error("videoRecordingFailed", e.message, null);
       return;
     }
     result.success(null);
@@ -1122,7 +1139,7 @@ export class Camera implements CameraCaptureStateListener {
         return;
       }
     } catch (e) {
-      result.error("videoRecordingFailed", e.getMessage(), null);
+      result.error("videoRecordingFailed", e.message, null);
       return;
     }
 
@@ -1135,58 +1152,74 @@ export class Camera implements CameraCaptureStateListener {
   }
 
   async startImageStream() {
+    // Mark the stream active before any await (runs synchronously in the caller's tick) so
+    // a stopImageStream arriving mid-build sees a consistent marker; the catch clears it
+    // when the build fails.
+    this.imageStreamActive = true;
     try {
-      if (this.photoSession != null) {
-        await this.photoSession?.stop()
+      try {
+        if (this.photoSession != null) {
+          await this.photoSession?.stop()
+        }
+      } catch (e) {
+        Log.e(TAG, "startImageStream: failed to stop photoSession: " + e.message);
       }
-    } catch (e) {
-      Log.e(TAG, "startImageStream: failed to stop photoSession: " + e.message);
-    }
-    try {
-      if (this.videoSession != null) {
-        await this.videoSession?.stop();
+      try {
+        if (this.videoSession != null) {
+          await this.videoSession?.stop();
+        }
+      } catch (e) {
+        Log.e(TAG, "startImageStream: failed to stop videoSession: " + e.message);
       }
-    } catch (e) {
-      Log.e(TAG, "startImageStream: failed to stop videoSession: " + e.message);
-    }
 
-    let profiles =
-      CameraUtils.getSupportedOutputCapability(this.cameraDevice!, camera.SceneMode.NORMAL_PHOTO, this.cameraManager)
-    let previewProfileIndex = this.cameraFeatures
+      let profiles =
+        CameraUtils.getSupportedOutputCapability(this.cameraDevice!, camera.SceneMode.NORMAL_PHOTO, this.cameraManager)
+      let previewProfileIndex = this.cameraFeatures
+                                    .getResolution()
+                                    .getPreviewProfileIndex(profiles.previewProfiles);
+      const actualFormat: number = profiles.previewProfiles[previewProfileIndex].format;
+      if (actualFormat !== camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP) {
+        Log.w(TAG, 'Selected preview profile format is ' + actualFormat + ', not CAMERA_FORMAT_YUV_420_SP. The image stream reports the actual format.');
+      }
+      this.imageStreamReader!.setReportedImageFormat(actualFormat);
+      this.previewOutput = this.cameraManager.createPreviewOutput(
+        profiles.previewProfiles[previewProfileIndex],
+        this.flutterTexture.getSurfaceId().toString());
+      let photoProfileIndex = this.cameraFeatures
                                   .getResolution()
-                                  .getPreviewProfileIndex(profiles.previewProfiles);
-    this.previewOutput = this.cameraManager.createPreviewOutput(
-      profiles.previewProfiles[previewProfileIndex],
-      this.flutterTexture.getSurfaceId().toString());
-    let photoProfileIndex = this.cameraFeatures
-                                .getResolution()
-                                .getPhotoProfileIndex(profiles.photoProfiles);
-    this.photoOutPut = this.cameraManager.createPhotoOutput(
-      profiles.photoProfiles[photoProfileIndex]);
-    let imageReceiverSurfaceId: string = await this.imageStreamReader!.getReceivingSurfaceId();
-    this.previewOutput2 =
-      this.cameraManager.createPreviewOutput(profiles.previewProfiles[previewProfileIndex], imageReceiverSurfaceId);
+                                  .getPhotoProfileIndex(profiles.photoProfiles);
+      this.photoOutPut = this.cameraManager.createPhotoOutput(
+        profiles.photoProfiles[photoProfileIndex]);
+      let imageReceiverSurfaceId: string = await this.imageStreamReader!.getReceivingSurfaceId();
+      this.previewOutput2 =
+        this.cameraManager.createPreviewOutput(profiles.previewProfiles[previewProfileIndex], imageReceiverSurfaceId);
 
-    this.photoOutPut.on('photoAssetAvailable', (err: BusinessError, photoAsset: photoAccessHelper.PhotoAsset): void => {
-      if (err) {
-        this.takePictureResult?.error(err.code.toString(), err.message, err.data);
-        return;
-      }
-      this.mediaLibRequestBuffer(photoAsset);
-    });
+      this.photoOutPut.on('photoAssetAvailable', (err: BusinessError, photoAsset: photoAccessHelper.PhotoAsset): void => {
+        if (err) {
+          this.takePictureResult?.error(err.code.toString(), err.message, err.data);
+          return;
+        }
+        this.mediaLibRequestBuffer(photoAsset);
+      });
 
-    this.photoSession = this.cameraManager.createSession(camera.SceneMode.NORMAL_PHOTO) as camera.PhotoSession;
-    this.photoSession.beginConfig();
-    await this.cameraInput?.open();
-    this.photoSession.addInput(this.cameraInput);
-    this.photoSession.addOutput(this.previewOutput);
-    this.photoSession.addOutput(this.previewOutput2);
-    this.photoSession.addOutput(this.photoOutPut);
-    await this.photoSession.commitConfig();
-    this.updatePreviewRotation();
-    this.registerDisplayChangeListener();
-    await this.photoSession.start();
-    this.enableAutoDeviceSwitch(this.photoSession);
+      this.photoSession = this.cameraManager.createSession(camera.SceneMode.NORMAL_PHOTO) as camera.PhotoSession;
+      this.photoSession.beginConfig();
+      await this.cameraInput?.open();
+      this.photoSession.addInput(this.cameraInput);
+      this.photoSession.addOutput(this.previewOutput);
+      this.photoSession.addOutput(this.previewOutput2);
+      this.photoSession.addOutput(this.photoOutPut);
+      await this.photoSession.commitConfig();
+      this.updatePreviewRotation();
+      this.registerDisplayChangeListener();
+      await this.photoSession.start();
+      this.enableAutoDeviceSwitch(this.photoSession);
+    } catch (e) {
+      // The stream build failed; the marker must read "no stream" so a later stopImageStream
+      // stays a no-op on this instance.
+      this.imageStreamActive = false;
+      Log.e(TAG, 'startImageStream failed: ' + (e as Error).message);
+    }
   }
 
   async prepareMediaRecorder(cameraManager: camera.CameraManager,
@@ -1238,6 +1271,11 @@ export class Camera implements CameraCaptureStateListener {
           this.videoId = await this.avRecorder?.getInputSurface();
         });
 
+        const actualFormat: number = videoSessionProfile.getPreviewProfile()!.format;
+        if (actualFormat !== camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP) {
+          Log.w(TAG, 'Selected preview profile format is ' + actualFormat + ', not CAMERA_FORMAT_YUV_420_SP. The image stream reports the actual format.');
+        }
+        this.imageStreamReader!.setReportedImageFormat(actualFormat);
         let previewSize: camera.Size = videoSessionProfile.getPreviewProfile()!.size;
         this.cameraFeatures.getResolution().setPreviewSize(previewSize);
         this.previewOutput = this.cameraManager.createPreviewOutput(
@@ -1591,6 +1629,15 @@ export class Camera implements CameraCaptureStateListener {
     }
   }
 
+  // State accessors for the stopImageStream guard in CameraApiImpl (see imageStreamActive).
+  public isImageStreamActiveState(): boolean {
+    return this.imageStreamActive;
+  }
+
+  public clearImageStreamActiveState(): void {
+    this.imageStreamActive = false;
+  }
+
   // 关闭
   public async close(): Promise<void> {
     if (this.isClosed) {
@@ -1644,6 +1691,9 @@ export class Camera implements CameraCaptureStateListener {
     await this.releasePhotoOutput();
     // ③ 停止并释放 session
     await this.releaseSession();
+
+    // close()/dispose() tear down the whole instance; any image-stream mode ends with it.
+    this.imageStreamActive = false;
 
     if (this.cameraDevice != null) {
       this.cameraDevice = null;

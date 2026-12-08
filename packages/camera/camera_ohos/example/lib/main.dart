@@ -16,6 +16,7 @@ import 'package:video_player/video_player.dart';
 import 'camera_controller.dart';
 import 'camera_preview.dart';
 import 'fileselector/file_selector.dart';
+import 'stream_thumb.dart';
 
 /// Camera example home widget.
 class CameraExampleHome extends StatefulWidget {
@@ -230,16 +231,28 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         onPointerUp: (_) => _pointers--,
         child: CameraPreview(
           controller!,
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onScaleStart: _handleScaleStart,
-                onScaleUpdate: _handleScaleUpdate,
-                onTapDown: (TapDownDetails details) =>
-                    onViewFinderTap(details, constraints),
-              );
-            },
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onScaleStart: _handleScaleStart,
+                    onScaleUpdate: _handleScaleUpdate,
+                    onTapDown: (TapDownDetails details) =>
+                        onViewFinderTap(details, constraints),
+                  );
+                },
+              ),
+              Align(
+                alignment: Alignment.topRight,
+                child: StreamThumb(
+                  controller: controller!,
+                  cameraId: controller!.cameraId,
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -774,7 +787,9 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         await _cameraErrorSubscription?.cancel();
         _cameraErrorSubscription = CameraPlatform.instance
             .onCameraError(controller!.cameraId)
-            .listen((CameraErrorEvent event) {});
+            .listen((CameraErrorEvent event) {
+          _logError('cameraError', event.description);
+        });
         await _cameraSwitchedSubscription?.cancel();
         final OhosCamera platform = CameraPlatform.instance as OhosCamera;
         _cameraSwitchedSubscription = platform
@@ -807,6 +822,12 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         if (e.code == 'CameraError' &&
             e.description == 'FRONT_CAMERA_UNAVAILABLE') {
           _handleFrontCameraUnavailable();
+        } else if (e.code == 'CameraError') {
+          // Device-level 'CameraError' (e.g. 'Session not config') surfaces transiently when
+          // a rebuild lands inside the camera service's async teardown of the previous
+          // instance; the camera self-recovers on the next rebuild, so log instead of
+          // popping a dialog the user cannot act on. Other errors still surface.
+          _logError(e.code, e.description);
         } else {
           showInSnackBar(e.toString());
         }
@@ -941,7 +962,9 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
 
       _cameraErrorSubscription = CameraPlatform.instance
           .onCameraError(cameraController.cameraId)
-          .listen((CameraErrorEvent event) {});
+          .listen((CameraErrorEvent event) {
+        _logError('cameraError', event.description);
+      });
       final OhosCamera platform = CameraPlatform.instance as OhosCamera;
       _cameraSwitchedSubscription = platform
           .onCameraSwitched(cameraController.cameraId)
@@ -954,7 +977,11 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
             _handleFrontCameraUnavailable();
             return;
           } else {
-            _showCameraException(e);
+            // Device-level 'CameraError' (e.g. 'Session not config') surfaces transiently
+            // when a rebuild lands inside the camera service's async teardown of the
+            // previous instance; the camera self-recovers on the next rebuild, so log
+            // instead of popping a dialog the user cannot act on.
+            _logError(e.code, e.description);
           }
         case 'CameraAccessDenied':
           showInSnackBar('You have denied camera access.');
