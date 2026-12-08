@@ -35,8 +35,11 @@ prepare_integration_test() {
         flutter_version=$(git -C "$flutter_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
     fi
     if [[ -z "$flutter_version" ]]; then
-        log_error "Failed to determine flutter branch version"
-        exit 1
+        # Standalone integration pipeline (no preCompile): no flutter
+        # checkout exists; the flutter branch under test equals the
+        # packages base branch (same value Prepare Flutter clones).
+        flutter_version="$base_branch"
+        log_info "flutter_flutter not present; flutter.version from base branch: $flutter_version"
     fi
     log_info "flutter.version: $flutter_version"
     echo "$flutter_version" > "$resource_dir/flutter.version"
@@ -44,18 +47,22 @@ prepare_integration_test() {
     log_info "packages.base_branch: $base_branch"
     echo "$base_branch" > "$resource_dir/packages.base_branch"
 
+    # PR number is optional: daily builds have no PR_URL and the driver
+    # falls back to the synced branch when packages.pr_no is absent.
     local pr_no=""
-    if [[ -n "$PR_URL" ]]; then
+    if [[ -n "${PR_URL:-}" ]]; then
         pr_no=$(echo "$PR_URL" | grep -oP 'merge_requests/\K[0-9]+')
     fi
-    if [[ -z "$pr_no" ]]; then
-        log_error "Failed to extract PR number from PR_URL: ${PR_URL:-empty}"
-        exit 1
+    if [[ -n "$pr_no" ]]; then
+        log_info "packages.pr_no: $pr_no"
+        echo "$pr_no" > "$resource_dir/packages.pr_no"
+    else
+        log_info "No PR number (daily mode); packages.pr_no omitted"
     fi
-    log_info "packages.pr_no: $pr_no"
-    echo "$pr_no" > "$resource_dir/packages.pr_no"
 
     log_info "Moving tests to archive directory"
+    mkdir -p "$ARCHIVE_DIR"
+    rm -rf "$ARCHIVE_DIR/tests"
     run_cmd "mv $PROJECT_DIR/tests $ARCHIVE_DIR/"
 
     log_info "Integration test preparation completed"

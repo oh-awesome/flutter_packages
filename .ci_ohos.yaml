@@ -4,6 +4,31 @@
 
 # Configuration for OHOS Flutter CI/CD
 
+# Work directory levels (how many parent directories to go up from root_dir)
+work_dir_levels: 2
+
+# Target branch for runIf incremental diff (remote 'gitcode' is set up by
+# preparation; also exported as $TARGET_BRANCH for step args).
+# Note: runIf is supported by runner.py but no step currently uses it
+# (mechanism reserved); incremental scope is handled by the scripts via
+# PR_FILE_PATHS / daily_packages.
+target_branch: oh-3.44.9-dev
+
+# Daily build package list: when PR_FILE_PATHS is not set (daily builds),
+# scripts fall back to this list instead of "changed packages".
+# pigeon has no ohosTest dir, so its ArkTS UT step auto-skips.
+daily_packages:
+  - packages/webview_flutter/webview_flutter_ohos
+  - packages/image_picker/image_picker_ohos
+  - packages/camera/camera_ohos
+  - packages/video_player/video_player_ohos
+  - packages/url_launcher/url_launcher_ohos
+  - packages/shared_preferences/shared_preferences_ohos
+  - packages/file_selector/file_selector_ohos
+  - packages/in_app_purchase/in_app_purchase_ohos
+  - packages/local_auth/local_auth_ohos
+  - packages/pigeon
+
 # Environment variables
 env_vars:
   TOOL_HOME: /home/tools/command-line-tools
@@ -15,6 +40,7 @@ env_vars:
   # Note: PATH is handled specially to expand variables and join with colon
   PATH:
     - "$WORK_DIR/third_party/flutter_flutter/bin"
+    - "$WORK_DIR/third_party/cipd/bin"
     - "$DEVECO_SDK_HOME/default/openharmony/toolchains"
     - "$TOOL_HOME/ohpm/bin"
     - "$TOOL_HOME/hvigor/bin"
@@ -44,6 +70,16 @@ preparation_steps:
     description: Verify project directories exist and create needed folders
     required: true
 
+  - name: Prepare CIPD
+    script: .ci/scripts/clone_project.sh
+    description: >
+      Clone the cipd tools repo; its bin/archive CLI uploads the
+      unit-test dashboard records to OBS (mirrors flutter_flutter's
+      Prepare CIPD step). Non-fatal: only the non-gating dashboard
+      steps need it.
+    args: ["https://gitcode.com/CPF-Flutter/cipd.git", "main"]
+    required: false
+
   - name: Prepare Flutter
     script: .ci/scripts/clone_project.sh
     description: Prepare Flutter project and sync to target branch
@@ -68,14 +104,93 @@ preparation_steps:
     args: ["oh-3.44.9-dev"]
     required: true
 
-# Compilation steps - executed in order
+# Compilation steps - executed in order (the gate compile: unchanged
+# behavior; the integration resource package comes from preparation).
 compilation_steps:
   - name: Build haps
     script: .ci/scripts/build_haps.sh
     description: Build haps for changed packages
     required: true
-  
-  - name: Unit Tests
-    script: .ci/scripts/run_tests.sh
-    description: Run unit Tests for changed packages
+
+  - name: Collect Dashboard Data (compile)
+    script: .ci/scripts/collect_packages_unit_dashboard.sh
+    args: ["--compile"]
+    description: >
+      Produce a compile-side dashboard record: sizeInfo from the
+      archived HAP files, testInfo=notRun (tests run in the test
+      pipeline). The test pipeline produces its own record with test
+      data; both merge in the OBS daily file (non-fatal).
+    required: false
+
+# ArkTS UT steps - the UT pipeline's compile (entry: compile.sh packages_UT).
+# Builds HAPs and packages the ArkTS UT resources (ohosTest HAPs +
+# tests@packages_UT driver) into Archive/out/tests on its own machine,
+# mirroring flutter_flutter's flutter_UT packaging inside its compile.
+arkts_ut_steps:
+  - name: Build haps
+    script: .ci/scripts/build_haps.sh
+    description: Build haps for changed packages (fixture apps for the UT)
+    required: true
+
+  - name: Prepare ArkTS UT
+    script: .ci/scripts/prepare_arkts_ut.sh
+    description: >
+      Build ohosTest HAPs and assemble the UT resource package (hap
+      files + config) under Archive/out/tests for the external ArkTS UT
+      pipeline (tests@packages_UT driver).
+    required: true
+
+  - name: Collect Dashboard Data (compile)
+    script: .ci/scripts/collect_packages_unit_dashboard.sh
+    args: ["--compile"]
+    description: Compile-side dashboard record from the archived HAPs (non-fatal).
+    required: false
+
+# Integration steps - resource packaging only (entry: compile.sh <tests_branch>,
+# e.g. `compile.sh packages`). Mirrors flutter_flutter's integration_gate /
+# daily_integration stages: no builds here; the external device machine runs
+# the tests repo driver from Archive/out/tests.
+integration_steps:
+  - name: Prepare Tests
+    script: .ci/scripts/clone_project.sh
+    description: Clone the tests repo branch selected by compile.sh
+    args: ["https://gitcode.com/CPF-Flutter/tests.git", "$TESTS_BRANCH"]
+    required: true
+
+  - name: Prepare Integration Test
+    script: .ci/scripts/prepare_integration_test.sh
+    description: Generate PR info and move tests to archive directory for integration test
+    args: ["$TARGET_BRANCH"]
+    required: true
+
+# Test steps - executed in order (entry: sh ./third_party/flutter_packages/.ci/compile.sh test)
+# Mirrors flutter_flutter ci test stage: parallel shards with coverage,
+# merged lcov + genhtml HTML report, dashboard collection.
+# Serves both PR and daily builds: without PR_FILE_PATHS the scripts
+# automatically fall back to the daily_packages list (same as flutter_flutter).
+test_steps:
+  - name: Initialize Test Environment
+    script: .ci/scripts/init_test_env.sh
+    description: >
+      Bootstrap the flutter tool (first-run Dart SDK download) and
+      pre-warm pub dependencies for the packages that will be tested,
+      so the shards never pay the bootstrap cost. Mirrors
+      flutter_flutter's init_flutter_test_env.sh.
+    required: true
+
+  - name: Unit Tests (Parallel Shards)
+    script: .ci/scripts/run_parallel_shards.sh
+    description: >
+      Run Dart unit tests for changed packages in parallel shards
+      (one shard per package, heavy first, staggered waves), each shard
+      with --branch-coverage; merge shard lcov files and generate an
+      HTML coverage report. Required step: unit tests gate this stage.
+    required: true
+
+  - name: Collect Dashboard Data
+    script: .ci/scripts/collect_packages_unit_dashboard.sh
+    description: >
+      Aggregate this round's shard metrics + coverage into one
+      framework-data record and merge pending per-round files into the
+      OBS daily file (non-fatal, mirrors flutter_flutter's dashboard step).
     required: false
