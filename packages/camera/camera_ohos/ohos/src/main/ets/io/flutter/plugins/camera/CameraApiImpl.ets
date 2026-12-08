@@ -311,6 +311,9 @@ export class CameraApiImpl extends CameraApi {
   // slot (newest wins); cleared by stopImageStream (subscription gone) and on dispose completion.
   private pendingStartImageStream: number | null = null;
 
+  private _disposeTimerId: number = -1;
+  private static readonly DISPOSE_GRACE_MS: number = 800;
+
   constructor(ability: UIAbility, binaryMessenger: BinaryMessenger, textureRegistry: TextureRegistry) {
     super();
     this.ability = ability;
@@ -332,6 +335,7 @@ export class CameraApiImpl extends CameraApi {
   // 在 create 方法中增强错误处理
   create(cameraName: string, mediaSettings: PlatformMediaSettings, result: Result<number>): void {
     try {
+      this._cancelPendingDispose();
 
       console.log('mediaSettings:', JSON.stringify(mediaSettings));
 
@@ -483,7 +487,7 @@ export class CameraApiImpl extends CameraApi {
 
   // 在 initialize 方法中增强错误处理
   async initialize(imageFormat: PlatformImageFormatGroup): Promise<void> {
-
+    this._cancelPendingDispose();
 
     this.curStatus = STATUS.INITIALIZE_ING;
     if (this.camera != null) {
@@ -519,27 +523,54 @@ export class CameraApiImpl extends CameraApi {
 
   // 在 dispose 方法中改进错误处理
   async dispose(): Promise<void> {
+    if (this._disposeTimerId !== -1) {
+      Log.w(TAG, 'dispose: already pending, ignoring');
+      return;
+    }
+    this._disposeTimerId = setTimeout((): void => {
+      this._disposeTimerId = -1;
+      this._doRealDispose();
+    }, CameraApiImpl.DISPOSE_GRACE_MS);
+    Log.w(TAG, `dispose: deferred ${CameraApiImpl.DISPOSE_GRACE_MS}ms (lifecycle jitter grace window)`);
+  }
+
+  private _cancelPendingDispose(): void {
+    if (this._disposeTimerId !== -1) {
+      clearTimeout(this._disposeTimerId);
+      this._disposeTimerId = -1;
+      Log.w(TAG, 'dispose: cancelled by initialize/create (resumed reinit)');
+    }
+  }
+
+  async disposeImmediately(): Promise<void> {
+    this._cancelPendingDispose();
+    await this._doRealDispose();
+  }
+
+  private async _doRealDispose(): Promise<void> {
+    const cam = this.camera;
     try {
       // 先停止相机
-      if (this.camera) {
+      if (cam) {
         try {
-          await this.camera.close();
+          await cam.close();
         } catch (closeError) {
           console.error(`Failed to close camera: ${closeError}`);
         }
         try {
-          await this.camera.dispose();
+          await cam.dispose();
         } catch (disposeError) {
           console.error(`Failed to dispose camera: ${disposeError}`);
         }
-        this.camera = null;
       }
-      // 释放纹理
-      if (this.textureId > -1) {
-        try {
-          this.unregisterTexture(this.textureId);
-        } catch (textureError) {
-          console.error(`Failed to unregister texture: ${textureError}`);
+      if (this.camera === cam) {
+        this.camera = null;
+        if (this.textureId > -1) {
+          try {
+            this.unregisterTexture(this.textureId);
+          } catch (textureError) {
+            console.error(`Failed to unregister texture: ${textureError}`);
+          }
         }
         // A pending deferred startImageStream belongs to a subscription of the instance being
         // released (Dart cancels stream subscriptions on dispose); drop it so it cannot execute
@@ -549,6 +580,8 @@ export class CameraApiImpl extends CameraApi {
           this.pendingStartImageStream = null;
           Log.d(TAG, 'dispose: dropped pending startImageStream');
         }
+      } else {
+        Log.w(TAG, '_doRealDispose: camera replaced during await, keeping new camera');
       }
     } catch (error) {
       console.error(`DISPOSE_ERROR: ${(error as Error).message}`);
@@ -956,6 +989,8 @@ export class CameraApiImpl extends CameraApi {
     const resolutionPreset: ResolutionPreset = call.argument('resolutionPreset') as ResolutionPreset;
     let enableAudio: boolean = call.argument('enableAudio') as boolean;
 
+    this._cancelPendingDispose();
+
     this.currentResolutionPreset = resolutionPreset;
     this.currentEnableAudio = enableAudio;
     cameraName = this.resolveCurrentCameraId(cameraName);
@@ -1002,6 +1037,7 @@ export class CameraApiImpl extends CameraApi {
 
   // 停止监听方法
   stopListening(): void {
+    this._cancelPendingDispose();
     this.methodChannel.setMethodCallHandler(null);
   }
 
@@ -1015,6 +1051,7 @@ export class CameraApiImpl extends CameraApi {
       return;
     }
     this.isSwitchingCamera = true;
+    this._cancelPendingDispose();
     try {
       const cameraManager = CameraUtils.getCameraManager(this.context);
       let allCameraDevices: camera.CameraDevice[];
