@@ -21,6 +21,7 @@ check_project_structure() {
     run_cmd "ls -la $PROJECT_DIR"
 
     log_info "Creating necessary directories"
+    # ARCHIVE_DIR is already Archive/out; do not nest a second out/.
     run_cmd "mkdir -p $ARCHIVE_DIR"
 }
 

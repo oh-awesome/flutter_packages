@@ -19,10 +19,17 @@ if [ -n "${PR_FILE_PATHS:-}" ]; then
 else
     LIST_MODE="--daily"
 fi
+# Fail closed on enumeration errors (e.g. malformed PR_FILE_PATHS):
+# process substitution would swallow the exit code and silently check
+# zero packages. Same pattern as run_parallel_shards.sh.
+LIST_OUTPUT=$(python3 "$SCRIPT_DIR/list_changed_packages.py" "$LIST_MODE") || {
+    log_error "Package enumeration failed; failing closed (malformed PR_FILE_PATHS?)"
+    exit 1
+}
 PACKAGES=()
 while IFS= read -r line; do
     [ -n "$line" ] && PACKAGES+=("$line")
-done < <(python3 "$SCRIPT_DIR/list_changed_packages.py" "$LIST_MODE")
+done <<< "$LIST_OUTPUT"
 
 if [ ${#PACKAGES[@]} -eq 0 ]; then
     log_info "No packages to check; skipping format check"

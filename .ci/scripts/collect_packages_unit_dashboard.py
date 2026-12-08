@@ -32,9 +32,11 @@ invocation):
        `archive init` and, when this run created it, removed again with
        `archive uninstall` after the uploads.
 
-The round window is --round-start/--round-end when given, else derived
-from the metric files themselves (first invocation start .. last event
-end), which matches a fresh per-round log dir.
+The round window is --round-start/--round-end when given (metric files
+are kept only inside [start, end]), else the scheduler's
+$LOG_DIR/round_start_epoch.txt marker when present, else derived from the
+metric files themselves (first invocation start .. last event end), which
+matches a fresh per-round log dir.
 
 Both phases never fail the test pipeline: errors print as notes/WARN lines
 and the exit code is non-zero only so the caller can surface a warning.
@@ -65,7 +67,10 @@ DEFAULT_BUILD_COMMAND = 'bash third_party/flutter_packages/.ci/compile.sh test'
 # Device HAPs built by the compile stage (build_haps.sh) and archived under
 # $WORK_DIR/Archive/out; the round's sizeInfo measures their total size.
 
-RECORD_ID_RE = re.compile(r'^(\S+)-(\d{8})-(\d{3})$')
+# Seq is zero-padded to 3 digits but grows past 999 on busy days; the
+# merge side formats '%03d', which yields 4+ digits there, so the
+# validation must accept any width >= 3 (RECID_SEQ_RE already uses \d+).
+RECORD_ID_RE = re.compile(r'^(\S+)-(\d{8})-(\d{3,})$')
 METRICS_NAME_RE = re.compile(r'^metrics_(\d{13,19})\.json$')
 # Accept both gitcode MR URL forms: merge_requests/<n> and pull/<n>.
 PR_NO_RE = re.compile(r'(?:merge_requests|pull)/(\d+)')
@@ -75,9 +80,19 @@ REASON_MAX = 480
 # a hidden "loading" wrapper; wrappers and hidden lifecycle cases are
 # excluded from counts, EXCEPT a wrapper whose suite failed to load (reports
 # hidden=false result=error) which is a real counted failure. skip-metadata
-# cases count as skippedCases. Started cases with no completion (crashed
-# runner) surface via unfinishedCases and are not counted in totalCases.
+# cases count as skippedCases. Started visible cases with no completion
+# (crashed runner) surface via unfinishedCases and are not counted in
+# totalCases.
 # metrics file names carry the invocation start time as epoch microseconds.
+
+# Suite-level lifecycle cases the protocol reports as hidden tests; they
+# never count as started/unfinished cases.
+HIDDEN_LIFECYCLE_NAMES = ('(setUpAll)', '(tearDownAll)')
+
+
+def _hidden_case_name(name):
+    """True for loading wrappers and hidden suite lifecycle cases."""
+    return name.startswith('loading ') or name in HIDDEN_LIFECYCLE_NAMES
 
 
 def now_iso():
@@ -91,12 +106,23 @@ def epoch_to_iso(epoch_secs):
 
 
 def duration_text(seconds):
-    """Platform durationText format (Chinese h/m/s units), zero units omitted."""
+    """Platform durationText format (Chinese h/m/s units).
+
+    Per the schema, trailing zero units are omitted (3600 -> '1时',
+    120 -> '2分', 3660 -> '1时01分'); non-zero lower units keep their
+    leading zero padding (3725 -> '1时02分05秒', 3605 -> '1时00分05秒').
+    """
     h, rest = divmod(int(seconds), 3600)
     m, s = divmod(rest, 60)
     if h:
+        if m == 0 and s == 0:
+            return '%d时' % h
+        if s == 0:
+            return '%d时%02d分' % (h, m)
         return '%d时%02d分%02d秒' % (h, m, s)
     if m:
+        if s == 0:
+            return '%d分' % m
         return '%d分%02d秒' % (m, s)
     return '%d秒' % s
 
@@ -182,7 +208,10 @@ def _handle_metric_event(stats, started, doned, errors_by_test,
         if not isinstance(suite, dict):
             suite = {}
         suite_paths[suite.get('id')] = suite.get('path') or ''
-        stats.suites += 1
+        # The protocol emits a path-less "loading" pseudo-suite per real
+        # suite; only real test files count toward testSuites.
+        if suite.get('path'):
+            stats.suites += 1
     elif etype == 'testStart':
         test = ev.get('test')
         if not isinstance(test, dict):
@@ -196,10 +225,15 @@ def _handle_metric_event(stats, started, doned, errors_by_test,
             'skip': bool(metadata.get('skip')),
         }
         stats.started_all += 1
-        if not (test.get('name') or '').startswith('loading '):
+        if not _hidden_case_name(test.get('name') or ''):
             stats.started += 1
     elif etype == 'error':
-        errors_by_test[ev.get('testID')] = ev.get('error') or ''
+        # A case can emit several error events (e.g. error + stack trace
+        # frames); keep them all, REASON_MAX truncates at report time.
+        tid = ev.get('testID')
+        msg = ev.get('error') or ''
+        prev = errors_by_test.get(tid)
+        errors_by_test[tid] = prev + '\n' + msg if prev else msg
     elif etype == 'testDone':
         _handle_test_done(
             stats, started, doned, errors_by_test, ev.get('testID'), ev)
@@ -231,7 +265,12 @@ def parse_metric_file(path, shard):
                 continue
             _handle_metric_event(
                 stats, started, doned, errors_by_test, suite_paths, ev)
-    stats.unfinished = sum(1 for tid in started if tid not in doned)
+    # Only visible cases count as unfinished: hidden loading wrappers and
+    # suite lifecycle cases routinely never report testDone and would
+    # inflate unfinishedCases on every crashed run.
+    stats.unfinished = sum(
+        1 for tid, info in started.items()
+        if tid not in doned and not _hidden_case_name(info['name']))
     return stats
 
 
@@ -239,9 +278,11 @@ def parse_metric_file(path, shard):
 # Round aggregation
 # ---------------------------------------------------------------------------
 
-def scan_metric_files(log_dir, round_start_epoch):
+def scan_metric_files(log_dir, round_start_epoch, round_end_epoch=None):
     """All metrics_*.json under reports/*, optionally scoped to one round.
 
+    A file belongs to the round when its invocation start epoch is within
+    [round_start_epoch, round_end_epoch]; either bound may be None (open).
     Returns (files, notes): files = [(path, shard_label)] sorted by shard.
     """
     notes = []
@@ -252,7 +293,7 @@ def scan_metric_files(log_dir, round_start_epoch):
     for shard_dir in sorted(p for p in reports_dir.iterdir() if p.is_dir()):
         for path in sorted(shard_dir.glob('metrics_*.json')):
             files.append((path, shard_dir.name))
-    if round_start_epoch is None:
+    if round_start_epoch is None and round_end_epoch is None:
         if files:
             notes.append(
                 'info: no round window given, scanning ALL %d metric file(s) '
@@ -263,13 +304,32 @@ def scan_metric_files(log_dir, round_start_epoch):
     for path, shard in files:
         m = METRICS_NAME_RE.match(path.name)
         file_epoch = int(m.group(1)) / 1e6 if m else 0
-        if file_epoch >= round_start_epoch:
-            kept.append((path, shard))
+        if round_start_epoch is not None and file_epoch < round_start_epoch:
+            continue
+        if round_end_epoch is not None and file_epoch > round_end_epoch:
+            continue
+        kept.append((path, shard))
     dropped = len(files) - len(kept)
     if dropped:
-        notes.append('info: round window dropped %d older metric file(s)'
-                     % dropped)
+        notes.append('info: round window dropped %d metric file(s) outside '
+                     'the round bounds' % dropped)
     return kept, notes
+
+
+def read_round_start_marker(log_dir, notes):
+    """Round start epoch written by the shard scheduler, or None.
+
+    $LOG_DIR/round_start_epoch.txt lets a persistent log dir scope the
+    scan to the current round even when --round-start is not passed.
+    """
+    marker = Path(log_dir) / 'round_start_epoch.txt'
+    try:
+        value = float(marker.read_text(encoding='utf-8').strip())
+    except (OSError, ValueError):
+        return None
+    notes.append('info: round start epoch %d read from %s'
+                 % (int(value), marker))
+    return value
 
 
 def collect_round(files):
@@ -345,6 +405,22 @@ def git_identity():
     return branch, commit
 
 
+def _flutter_sdk_root_from_path():
+    """The flutter_flutter SDK root located via PATH, or None.
+
+    Only the SDK's own bin dir matches (normalized path suffix), never a
+    nested bin such as .../bin/cache/dart-sdk/bin, which a substring
+    match would wrongly pick up.
+    """
+    for p in os.environ.get('PATH', '').split(os.pathsep):
+        p_norm = p.replace('\\', '/').rstrip('/')
+        if p_norm.endswith('flutter_flutter/bin'):
+            sdk_root = Path(p).parent
+            if sdk_root.is_dir():
+                return sdk_root
+    return None
+
+
 def measure_hap_artifacts():
     """Size snapshot for the record's sizeInfo, as (bytes, source).
 
@@ -369,26 +445,31 @@ def measure_hap_artifacts():
             return total, 'haps'
     # Fallback: measure the flutter SDK directory (available on both
     # compile and test nodes via repo sync)
-    flutter_bin = os.environ.get('PATH', '').split(os.pathsep)
-    for p in flutter_bin:
-        if 'flutter_flutter/bin' in p.replace('\\', '/'):
-            sdk_root = Path(p).parent
-            if sdk_root.is_dir():
-                total = 0
-                for dirpath, _dirs, files in os.walk(str(sdk_root)):
-                    for name in files:
-                        try:
-                            total += os.stat(os.path.join(dirpath, name)).st_size
-                        except OSError:
-                            pass
-                if total:
-                    return total, 'sdk'
+    sdk_root = _flutter_sdk_root_from_path()
+    if sdk_root is not None:
+        total = 0
+        for dirpath, _dirs, files in os.walk(str(sdk_root)):
+            for name in files:
+                try:
+                    total += os.stat(os.path.join(dirpath, name)).st_size
+                except OSError:
+                    pass
+        if total:
+            return total, 'sdk'
     return None, None
 
 
 def dart_sdk_version():
-    """Return the bundled dart-sdk version string, or ''."""
-    version_file = FLUTTER_ROOT / 'bin/cache/dart-sdk/version'
+    """Return the bundled dart-sdk version string, or ''.
+
+    FLUTTER_ROOT is the packages repo root and has no bin/cache; the
+    dart-sdk ships inside the flutter_flutter SDK located via PATH, the
+    same source measure_hap_artifacts uses for its size fallback.
+    """
+    sdk_root = _flutter_sdk_root_from_path()
+    if sdk_root is None:
+        return ''
+    version_file = sdk_root / 'bin/cache/dart-sdk/version'
     try:
         return version_file.read_text(encoding='utf-8').strip()
     except OSError:
@@ -476,7 +557,16 @@ def load_coverage_run(log_dir, ctx, commit):
         candidates.append((modified, fields))
     if not candidates:
         return None
-    return max(candidates, key=lambda item: item[0])[1]
+
+    # Prefer a terminal status over a still-running one: a newer 'running'
+    # status.txt (e.g. a re-triggered coverage run) must not shadow the
+    # finished result of this round. Within a tier the newest mtime wins.
+    def rank(item):
+        status = item[1].get('status')
+        tier = 2 if status == 'complete' else (
+            0 if status == 'running' else 1)
+        return tier, item[0]
+    return max(candidates, key=rank)[1]
 
 
 def _coverage_custom_fields(coverage):
@@ -488,7 +578,9 @@ def _coverage_custom_fields(coverage):
         {'key': 'dartCoverageStatus', 'label': 'Dart Coverage Status',
          'valueType': 'enum', 'value': coverage['status'],
          'description': 'Coverage run %s; complete/missing_branch_data/'
-                        'partial/report_failed' % run_id},
+                        'partial/report_failed/running (running = coverage '
+                        'still in progress at collect time; terminal '
+                        'statuses are preferred over running)' % run_id},
     ]
     brda = int(coverage['brda'])
     brda_hit = int(coverage['brda_hit'])
@@ -536,8 +628,10 @@ def _custom_fields(shards, totals, ctx, shard_failures, coverage):
          'description': 'dart test suites (test files) executed'},
         {'key': 'unfinishedCases', 'label': 'Unfinished Cases',
          'valueType': 'number', 'value': totals['unfinished'],
-         'description': 'Started cases that never reported completion '
-                        '(crash smoke tests); not counted in totalCases'},
+         'description': 'Started visible cases that never reported '
+                        'completion (crash smoke tests); hidden loading/'
+                        'lifecycle cases excluded; not counted in '
+                        'totalCases'},
         {'key': 'shardSummary', 'label': 'Shard Summary', 'valueType': 'string',
          'value': shard_summary(shards),
          'description': 'Per-shard passed/total of non-hidden finished '
@@ -702,7 +796,7 @@ def _schema_errors(record, schema):
             'schemaVersion': '1.0.0',
             'generatedAt': record.get('reportTime') or now_iso(),
             'records': [record],
-        }, schema)
+        }, schema, format_checker=jsonschema.FormatChecker())
     except jsonschema.ValidationError as exc:
         return ['schema: %s (path: %s)' % (
             exc.message, list(exc.absolute_path))]
@@ -825,7 +919,8 @@ def build_parser():
                              '$WORK_DIR/Archive/out/unit_tests_logs)')
     parser.add_argument('--round-start', type=float, default=None,
                         help='round start epoch seconds (default: '
-                             'derived from the metric files)')
+                             '$LOG_DIR/round_start_epoch.txt when present, '
+                             'else derived from the metric files)')
     parser.add_argument('--round-end', type=float, default=None,
                         help='round end epoch seconds (default: now with '
                              '--round-start, else the last metric event)')
@@ -869,9 +964,14 @@ def derive_round_window(log_dir, files, args, notes):
         print_notes(notes)
         print('skip: cannot determine round window')
         return None
-    # The derived window covers exactly the scanned (all) files;
-    # re-scan scoped to keep one code path and drop nothing.
-    files, more_notes = scan_metric_files(log_dir, round_start)
+    # The derived window covers exactly the scanned files; re-scan scoped
+    # to keep one code path and drop nothing. The upper bound uses the
+    # untruncated last event end (not int(round_end)) so a zero-duration
+    # file whose fractional start equals last_end is not dropped by the
+    # int truncation; no file can start after last_end by definition.
+    scan_end = args.round_end if args.round_end is not None \
+        else probe['last_end']
+    files, more_notes = scan_metric_files(log_dir, round_start, scan_end)
     notes.extend(more_notes)
     return round_start, round_end, files
 
@@ -916,14 +1016,22 @@ def emit_dataset(log_dir, ctx, record, shards, totals, args, notes):
     out_main = log_dir / 'framework-data.json'
     out_round = log_dir / 'dashboard' / (
         'framework-data_%s.json' % ctx['round_id'])
+    # The per-round copy is the only archiving credential: write it first
+    # so a failure on the convenience main file can never leave this round
+    # permanently unarchived.
     try:
-        write_json_atomic(out_main, dataset)
         write_json_atomic(out_round, dataset)
     except OSError as exc:
-        print('warn: dataset write failed: %s' % exc)
+        print('warn: per-round dataset write failed: %s' % exc)
+        return 1
+    print('written: %s' % out_round)
+    try:
+        write_json_atomic(out_main, dataset)
+    except OSError as exc:
+        print('warn: main dataset write failed (per-round copy kept for '
+              'archiving): %s' % exc)
         return 1
     print('written: %s' % out_main)
-    print('written: %s' % out_round)
     return 0
 
 
@@ -983,12 +1091,18 @@ def run_collect(log_dir, args, notes):
     """Collect-mode flow: aggregate one round into a dashboard record."""
     if args.compile:
         return run_compile_collect(log_dir, args, notes)
-    window_given = args.round_start is not None
-    files, scan_notes = scan_metric_files(log_dir, args.round_start)
+    round_start_arg = args.round_start
+    if round_start_arg is None:
+        # The shard scheduler drops round_start_epoch.txt into the log
+        # dir; it scopes persistent log dirs without an explicit flag.
+        round_start_arg = read_round_start_marker(log_dir, notes)
+    window_given = round_start_arg is not None
+    files, scan_notes = scan_metric_files(
+        log_dir, round_start_arg, args.round_end)
     notes.extend(scan_notes)
     round_end = None
     if window_given:
-        round_start = int(args.round_start)
+        round_start = int(round_start_arg)
     else:
         # No explicit window: derive it from the metric files themselves
         # (first file start .. last file end); a fresh log dir contains
@@ -1034,6 +1148,13 @@ def run_collect(log_dir, args, notes):
 def main(argv=None):
     """Entry point: collect (and archive with --archive) one round."""
     args = build_parser().parse_args(argv)
+    if args.archive and (os.environ.get('PR_FILE_PATHS', '').strip() or
+                         os.environ.get('PR_URL', '').strip()):
+        # PR gate runs never upload (the wrapper also strips --archive);
+        # guard here so a direct invocation cannot bypass the policy.
+        print('note: PR gate run detected (PR_FILE_PATHS/PR_URL set), '
+              '--archive disabled (the dashboard tracks daily trends)')
+        args.archive = False
     notes = []
     log_dir = resolve_log_dir(args.log_dir)
     if args.compile:
@@ -1097,7 +1218,8 @@ def archive_init_cli(exe, notes):
     """Best-effort `archive init` (idempotent): writes the $HOME
     .obsutilconfig that the CLI's obsutil invocations rely on -- a fresh
     CI pod has none. Failure is WARN-only: a pre-configured host keeps
-    working, a broken one becomes diagnosable instead of silent."""
+    working, a broken one becomes diagnosable instead of silent.
+    """
     rc, out = run_archive_cli(exe, ['init'])
     if rc == 0:
         notes.append('archive: init ok')
@@ -1110,7 +1232,8 @@ def archive_init_cli(exe, notes):
 
 def obsutil_config_path():
     """The $HOME/.obsutilconfig that `archive init` writes and
-    `archive uninstall` removes."""
+    `archive uninstall` removes.
+    """
     return Path.home() / '.obsutilconfig'
 
 
@@ -1118,7 +1241,8 @@ def archive_uninstall_cli(exe, notes):
     """Best-effort `archive uninstall` once uploading is done: drops the
     $HOME/.obsutilconfig bootstrapped by `archive init` so the CLI's
     credentials never linger on the host. Only called when this run
-    bootstrapped the file itself; failure is WARN-only."""
+    bootstrapped the file itself; failure is WARN-only.
+    """
     rc, out = run_archive_cli(exe, ['uninstall'])
     if rc == 0:
         notes.append('archive: uninstall ok')
@@ -1196,9 +1320,22 @@ def probe_write_read(exe, temp_dir, notes):
 
 
 def record_custom(rec, key):
-    """Return the value of a customField key, or None."""
-    for cf in (rec.get('extensionInfo') or {}).get('customFields') or []:
-        if cf.get('key') == key:
+    """Return the value of a customField key, or None.
+
+    Every layer is shape-checked: a malformed remote record (list/str
+    extensionInfo, non-dict customFields entries) must degrade to None,
+    never raise and abort the whole daily merge.
+    """
+    if not isinstance(rec, dict):
+        return None
+    ext = rec.get('extensionInfo')
+    if not isinstance(ext, dict):
+        return None
+    fields = ext.get('customFields')
+    if not isinstance(fields, list):
+        return None
+    for cf in fields:
+        if isinstance(cf, dict) and cf.get('key') == key:
             return cf.get('value')
     return None
 
@@ -1210,21 +1347,31 @@ def session_record_key(rec):
             record_custom(rec, 'buildHost'))
 
 
-def _day_slots(existing_records, date_key):
-    """(next_seq, replace_idx): next day-global sequence + session slots."""
-    dict_records = [rec for rec in existing_records if isinstance(rec, dict)]
-    seqs = [int(m.group(2)) for rec in dict_records
-            for m in [RECID_SEQ_RE.search(rec.get('recordId') or '')] if m]
-    next_seq = max(seqs) + 1 if seqs else 1
+def _day_slots(existing_records, date_key, notes=None):
+    """(next_seq, replace_idx): next day-global sequence + session slots.
+
+    Malformed pre-existing records (non-string recordId, broken shapes)
+    are skipped with a WARN instead of aborting the whole daily merge.
+    """
+    seqs = []
     replace_idx = {}
     for idx, rec in enumerate(existing_records):
         if not isinstance(rec, dict):
             continue
-        m = RECID_SEQ_RE.search(rec.get('recordId') or '')
-        if m and m.group(1) == date_key:
-            key = session_record_key(rec)
-            if key[0] is not None and key[1] is not None:
-                replace_idx.setdefault(key, idx)
+        try:
+            m = RECID_SEQ_RE.search(rec.get('recordId') or '')
+            if not m:
+                continue
+            seqs.append(int(m.group(2)))
+            if m.group(1) == date_key:
+                key = session_record_key(rec)
+                if key[0] is not None and key[1] is not None:
+                    replace_idx.setdefault(key, idx)
+        except (TypeError, ValueError, AttributeError) as exc:
+            if notes is not None:
+                notes.append('WARN: skipping malformed daily record at '
+                             'index %d (%s)' % (idx, exc))
+    next_seq = max(seqs) + 1 if seqs else 1
     return next_seq, replace_idx
 
 
@@ -1270,7 +1417,7 @@ def merge_daily_dataset(existing_doc, session_records, date_key, now):
         notes.append('WARN: daily file of %s has non-list records, zero '
                      'write to keep it' % date_key)
         return None, None, notes
-    next_seq, replace_idx = _day_slots(existing_records, date_key)
+    next_seq, replace_idx = _day_slots(existing_records, date_key, notes)
     merged_records, my_final = _merge_session_records(
         existing_records, session_records, date_key, next_seq, replace_idx)
 
@@ -1442,17 +1589,31 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
         time.sleep(1.0 + random.random())
         return 'retry'
     verify_path = temp_dir / ('verify-%s.json' % date_key)
-    if verify_daily_doc(exe, daily_key, verify_path, my_final):
-        for path, _recs in items:
-            move_round_file(path, UPLOADED_SUBDIR)
-        notes.append('archive: recordIds of %s: %s' % (
-            date_key, ', '.join(
-                rec.get('recordId') or '?' for rec in my_final)))
-        return 'ok'
-    notes.append('WARN: post-upload verify failed (attempt %d, %s), '
-                 'concurrent overwrite suspected' % (attempt, date_key))
-    time.sleep(1.0 + random.random() * 2.0)
-    return 'retry'
+    if not verify_daily_doc(exe, daily_key, verify_path, my_final):
+        notes.append('WARN: post-upload verify failed (attempt %d, %s), '
+                     'concurrent overwrite suspected' % (attempt, date_key))
+        time.sleep(1.0 + random.random() * 2.0)
+        return 'retry'
+    # A single read-back still leaves a window where a concurrent writer
+    # overwrites the day file right after our verify; moving the round
+    # files out of the pending queue then would silently lose this round.
+    # Confirm once more after a short delay and only move when BOTH
+    # read-backs contain our final recordIds (the merge is idempotent, so
+    # a retry after a failed re-confirm is always safe).
+    time.sleep(1.0 + random.random())
+    confirm_path = temp_dir / ('confirm-%s.json' % date_key)
+    if not verify_daily_doc(exe, daily_key, confirm_path, my_final):
+        notes.append('WARN: post-upload re-confirm failed (attempt %d, %s), '
+                     'concurrent overwrite suspected, keep pending'
+                     % (attempt, date_key))
+        time.sleep(1.0 + random.random() * 2.0)
+        return 'retry'
+    for path, _recs in items:
+        move_round_file(path, UPLOADED_SUBDIR)
+    notes.append('archive: recordIds of %s: %s' % (
+        date_key, ', '.join(
+            rec.get('recordId') or '?' for rec in my_final)))
+    return 'ok'
 
 
 def archive_one_date(exe, date_key, items, temp_dir, notes):
@@ -1462,9 +1623,10 @@ def archive_one_date(exe, date_key, items, temp_dir, notes):
     and a lock left behind until TTL expiry would block the
     CPF-Flutter/tests collector (stat-based freshness) for up to 10 minutes
     and silently drop its daily merges. Instead every attempt re-reads the
-    day file and the upload is verified by read-back: a race costs at most
-    a retry, and the session-key merge is idempotent, so concurrent writers
-    converge to one record per session.
+    day file and the upload is verified by two delayed read-backs before
+    the pending files move to uploaded/: a race costs at most a retry, and
+    the session-key merge is idempotent, so concurrent writers converge to
+    one record per session.
     """
     notes.append('archive: %d file(s) of %s -> %s'
                  % (len(items), date_key, ARCHIVE_DAILY_KEY % date_key))
@@ -1518,7 +1680,8 @@ def _archive_dashboard_dir(dash_dir, args, notes):
 def run_archive(log_dir, args, notes):
     """--archive entry: merge every pending per-round file into its OBS
     daily file. Returns a process exit code (0 = all clean / nothing to
-    do, 1 = something WARN-worthy; pending files are never lost)."""
+    do, 1 = something WARN-worthy; pending files are never lost).
+    """
     dash_dir = log_dir / 'dashboard'
     if not dash_dir.is_dir():
         notes.append('skip: no dashboard dir under %s (nothing to archive)'

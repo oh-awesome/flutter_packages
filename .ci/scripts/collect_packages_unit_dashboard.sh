@@ -13,8 +13,16 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -n "${PR_FILE_PATHS:-}" ] || [ -n "${PR_URL:-}" ]; then
-    # PR gate: local collection only, no OBS upload.
-    python3 "$SCRIPT_DIR/collect_packages_unit_dashboard.py" "$@" \
+    # PR gate: local collection only, no OBS upload. Strip any --archive
+    # the caller passed through "$@" so a PR run can never reach the
+    # daily-file upload path.
+    collect_args=()
+    for arg in "$@"; do
+        if [ "$arg" != "--archive" ]; then
+            collect_args+=("$arg")
+        fi
+    done
+    python3 "$SCRIPT_DIR/collect_packages_unit_dashboard.py" "${collect_args[@]}" \
         || echo "[$(date +%H:%M:%S)] WARN: packages dashboard collection failed (non-fatal)"
 else
     # Daily build: collect + archive to the OBS daily file.

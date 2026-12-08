@@ -56,26 +56,36 @@ echo "[$(date +%H:%M:%S)] START: shard=$PKG_NAME ($PKG_ROOT)" | tee "$LOG_FILE"
 
 # Pure Dart packages (no flutter dependency, e.g. pigeon) must run on
 # the standalone VM: dart:mirrors is unavailable under flutter test.
-# Mirrors script/tool DartTestCommand's requiresFlutter() routing.
+# Mirrors script/tool DartTestCommand's requiresFlutter() routing, which
+# checks both dependencies and dev_dependencies.
 requires_flutter() {
     python3 -c "
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
-sys.exit(0 if 'flutter' in (d.get('dependencies') or {}) else 1)
+deps = d.get('dependencies') or {}
+dev_deps = d.get('dev_dependencies') or {}
+sys.exit(0 if 'flutter' in deps or 'flutter' in dev_deps else 1)
 " "$REPO_ROOT/$PKG_ROOT/pubspec.yaml"
 }
+
+# Compute once (python3 + PyYAML cold start is not free); retries and the
+# coverage hint below reuse the cached result.
+USE_FLUTTER=false
+requires_flutter && USE_FLUTTER=true
 
 run_test() {
     cd "$REPO_ROOT/$PKG_ROOT"
     # The metrics file is truncated per attempt so a retry cannot append
     # a second attempt's cases to the first one's.
     : > "$METRICS_FILE"
-    if requires_flutter; then
-        flutter pub get >> "$LOG_FILE" 2>&1
-        if [ $? -ne 0 ]; then
+    if [ "$USE_FLUTTER" = true ]; then
+        # init_test_env.sh pre-warmed this exact package set; only re-run
+        # pub get when the package config is missing (avoids redundant
+        # shared-PUB_CACHE lock contention across concurrent shards).
+        [ -f .dart_tool/package_config.json ] || flutter pub get >> "$LOG_FILE" 2>&1 || {
             log_error "flutter pub get failed for $PKG_ROOT"
             return 1
-        fi
+        }
         # stdout = pure dart-test JSON Lines protocol (dashboard input);
         # stderr (build progress/warnings) goes only to the human log.
         flutter test --branch-coverage --machine \
@@ -83,11 +93,10 @@ run_test() {
             | tee "$METRICS_FILE" >> "$LOG_FILE"
         return ${PIPESTATUS[0]}
     fi
-    dart pub get >> "$LOG_FILE" 2>&1
-    if [ $? -ne 0 ]; then
+    [ -f .dart_tool/package_config.json ] || dart pub get >> "$LOG_FILE" 2>&1 || {
         log_error "dart pub get failed for $PKG_ROOT"
         return 1
-    fi
+    }
     # The OHOS standalone VM does not support the VM-service coverage
     # flags, so pure Dart shards run without coverage (the scheduler
     # tolerates a missing lcov file).
@@ -132,7 +141,7 @@ done
 
 if [ -f "$COVERAGE_OUT" ]; then
     echo "[$(date +%H:%M:%S)] COVERAGE: $COVERAGE_OUT" | tee -a "$LOG_FILE"
-elif requires_flutter; then
+elif [ "$USE_FLUTTER" = true ]; then
     echo "[$(date +%H:%M:%S)] WARN: no coverage file at $COVERAGE_OUT" | tee -a "$LOG_FILE"
 else
     echo "[$(date +%H:%M:%S)] INFO: pure Dart shard runs without coverage (by design)" | tee -a "$LOG_FILE"

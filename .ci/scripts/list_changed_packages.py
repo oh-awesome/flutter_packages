@@ -42,23 +42,36 @@ OHOS_TEST_TEMPLATES = [
 
 
 def daily_packages() -> set:
-    """Read the daily_packages list from .ci_ohos.yaml."""
+    """Read the daily_packages list from .ci_ohos.yaml.
+
+    Fail closed on a malformed config: a broken daily list must not
+    silently turn required daily gates into zero-case passes.
+    """
     config_file = REPO_ROOT / '.ci_ohos.yaml'
     if not config_file.exists():
         return set()
     try:
         with open(config_file, 'r', encoding='utf-8') as f:
             config = yaml.safe_load(f)
-        packages = config.get('daily_packages', [])
-        return set(packages) if packages else set()
     except Exception as e:
-        print(f'[ERROR] Failed to read daily_packages from yaml: {e}', file=sys.stderr)
+        print(f'[ERROR] Failed to parse daily_packages from yaml: {e}', file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(config, dict):
+        print('[ERROR] .ci_ohos.yaml is not a mapping', file=sys.stderr)
+        sys.exit(1)
+    packages = config.get('daily_packages', [])
+    if packages is None:
         return set()
+    if not isinstance(packages, list):
+        print('[ERROR] daily_packages in .ci_ohos.yaml is not a list', file=sys.stderr)
+        sys.exit(1)
+    return set(packages)
 
 
 def changed_packages_from_pr() -> set:
     """Extract modified packages from PR_FILE_PATHS (JSON with a
-    'flutter_packages' list of changed file paths)."""
+    'flutter_packages' list of changed file paths).
+    """
     raw = os.environ.get('PR_FILE_PATHS')
     if not raw:
         return set()
@@ -76,6 +89,9 @@ def changed_packages_from_pr() -> set:
         sys.exit(1)
 
     flutter_files = pr_file_paths.get('flutter_packages', [])
+    if not isinstance(flutter_files, list):
+        print('[ERROR] PR_FILE_PATHS.flutter_packages is not a list', file=sys.stderr)
+        sys.exit(1)
     packages = set()
     for file_path in flutter_files:
         parts = file_path.split('/')
@@ -85,8 +101,9 @@ def changed_packages_from_pr() -> set:
             # deeper; presence of pubspec.yaml decides which).
             if len(parts) >= 3 and (REPO_ROOT / 'packages' / parts[1] / parts[2] / 'pubspec.yaml').is_file():
                 packages.add(f'packages/{parts[1]}/{parts[2]}')
-            else:
+            elif (REPO_ROOT / 'packages' / parts[1] / 'pubspec.yaml').is_file():
                 packages.add(f'packages/{parts[1]}')
+            # else: a container dir (no pubspec.yaml) is not a package; skip.
     return packages
 
 
@@ -105,7 +122,8 @@ def has_ohos_test(pkg_root: str) -> bool:
 
 def all_packages() -> set:
     """All package roots: directories under packages/ containing a
-    pubspec.yaml, up to two levels deep, excluding example dirs."""
+    pubspec.yaml, up to two levels deep, excluding example dirs.
+    """
     packages = set()
     top = REPO_ROOT / 'packages'
     for child in sorted(top.iterdir()):
