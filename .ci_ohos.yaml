@@ -37,6 +37,13 @@ env_vars:
   PUB_CACHE: /home/tools/Flutter/PUB
   PUB_HOSTED_URL: https://pub.flutter-io.cn
   FLUTTER_STORAGE_BASE_URL: https://storage.flutter-io.cn
+  # camera_ohos (and other examples) depend on the whole flutter_packages
+  # repo via git pubspec entries; pub's git checkout smudges every LFS
+  # object (e.g. video_player's example mp4), which fails on the compile
+  # node's LFS access and aborts pub get. Those assets are example-only
+  # and never needed to build/test the plugins, so skip LFS smudge. The
+  # manifest checkout still fetches LFS via an explicit `git lfs pull`.
+  GIT_LFS_SKIP_SMUDGE: "1"
   # PATH components - appended in order
   # Note: PATH is handled specially to expand variables and join with colon
   PATH:
@@ -122,23 +129,42 @@ compilation_steps:
       pipeline). The test pipeline produces its own record with test
       data; both merge in the OBS daily file (non-fatal).
     required: false
+    alwaysRun: true
 
 # ArkTS UT steps - the UT pipeline's compile (entry: compile.sh packages_UT).
-# Resource packaging only, on its own machine: enumerate the plugins with an
-# ohosTest example, write the config + packages.list and clone the
-# tests@packages_UT driver into Archive/out/tests. No HAP builds here - the
-# device machine rebuilds each ohosTest signed + coverage-instrumented from
-# source (fixtures included); sizeInfo is covered by the daily compilation
-# pipeline, so no compile-side dashboard record is produced here.
+# Like flutter_flutter's compilation stage (which builds the hello_world ArkTS
+# test entry), this node ALSO builds the plugin example HAPs (unsigned) for a
+# compile baseline + sizeInfo, then packages the UT resources. Coverage is
+# still produced on the device machine: hvigor GenerateDeviceCoverage needs a
+# signed HAP at build time and signing lives there, so the device rebuilds each
+# ohosTest signed + instrumented from source (route A). The unsigned compile
+# HAPs here are only for the compile baseline / size trend, not coverage.
 arkts_ut_steps:
+  - name: Build haps
+    script: .ci/scripts/build_haps.sh
+    description: >
+      Build the plugin example HAPs (unsigned, release) for the compile
+      baseline + sizeInfo, mirroring the gate compilation stage. Daily
+      builds use daily_packages; PR builds use the changed packages.
+    required: true
+
   - name: Prepare ArkTS UT
     script: .ci/scripts/prepare_arkts_ut.sh
     description: >
       Assemble the ArkTS UT resource package (config + packages.list +
       tests@packages_UT driver) under Archive/out/tests. The device
       machine rebuilds the ohosTest HAPs (signed + instrumented) from
-      source; no HAPs are built on this node.
+      source for coverage; the unsigned HAPs above are compile-baseline only.
     required: true
+
+  - name: Collect Dashboard Data (compile)
+    script: .ci/scripts/collect_packages_unit_dashboard.sh
+    args: ["--compile"]
+    description: >
+      Compile-side dashboard record (sizeInfo from the archived unsigned
+      HAPs, testInfo=notRun). alwaysRun so a failed build still reports.
+    required: false
+    alwaysRun: true
 
 # Integration steps - resource packaging only (entry: compile.sh <tests_branch>,
 # e.g. `compile.sh packages`). Mirrors flutter_flutter's integration_gate /
@@ -188,4 +214,7 @@ test_steps:
       Aggregate this round's shard metrics + coverage into one
       framework-data record and merge pending per-round files into the
       OBS daily file (non-fatal, mirrors flutter_flutter's dashboard step).
+      alwaysRun: a failed daily round (some package init/test failed) must
+      still produce its report rather than aborting before collection.
     required: false
+    alwaysRun: true

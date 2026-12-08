@@ -84,10 +84,15 @@ for pkg in "${PACKAGES[@]}"; do
 done
 
 if [ ${#FAILED[@]} -gt 0 ]; then
-    log_error "Failed to initialize: ${FAILED[*]}"
-    exit 1
+    # Daily builds must not abort on a single package's init failure:
+    # that would skip the shards AND the dashboard collection, leaving
+    # no report at all. Continue; the affected package's test shard
+    # reports its own failure, and the dashboard records every package.
+    log_warn "Failed to initialize: ${FAILED[*]} (their shards will report the failure; continuing)"
+    write_log "$LOG_FILE" "WARN" "Initialized $((${#PACKAGES[@]}-${#FAILED[@]}))/${#PACKAGES[@]} package(s); ${#FAILED[@]} failed: ${FAILED[*]}"
+else
+    write_log "$LOG_FILE" "INFO" "All ${#PACKAGES[@]} package(s) initialized successfully"
 fi
-write_log "$LOG_FILE" "INFO" "All ${#PACKAGES[@]} package(s) initialized successfully"
 
 log_step "Step 3/3: Clean Flutter tool locks"
 # The locks live in the Flutter SDK root, not the packages repo;
