@@ -4,98 +4,50 @@
 # found in the LICENSE_HW file.
 
 import os
-import json
 import sys
 import subprocess
 from pathlib import Path
 from typing import List, Tuple, Set, Optional
 from logger import Logger
 
-import yaml
+# Reuse the single fail-closed PR_FILE_PATHS / daily_packages parser
+# (same precedent as locate_ohos_test_projects.py): malformed platform
+# input must fail the build, not silently produce zero HAPs.
+sys.path.insert(0, str(Path(__file__).parent))
+from list_changed_packages import changed_packages_from_pr, daily_packages
+
+# Possible ohos example path templates, keyed by the top-level package name.
+PATH_TEMPLATES = [
+    'packages/{pkg_name}/example/ohos',
+    'packages/{pkg_name}/{pkg_name}_ohos/example/ohos',
+    'packages/{pkg_name}/example/app/ohos',
+]
 
 
 def extract_packages_from_pr() -> List[Tuple[str, str]]:
-    """Extract modified packages from PR_FILE_PATHS environment variable.
-    Falls back to the daily_packages list from .ci_ohos.yaml when
-    PR_FILE_PATHS is not set (daily builds)."""
-    pr_file_paths_str = os.environ.get('PR_FILE_PATHS')
-
-    if not pr_file_paths_str:
+    """Extract modified packages via list_changed_packages (fail-closed on
+    malformed PR_FILE_PATHS / daily yaml). Falls back to the daily_packages
+    list from .ci_ohos.yaml when PR_FILE_PATHS is not set (daily builds).
+    """
+    if not os.environ.get('PR_FILE_PATHS'):
         Logger.info('PR_FILE_PATHS not set; using daily_packages from .ci_ohos.yaml')
-        return extract_packages_from_daily_config()
-
-    try:
-        pr_file_paths = json.loads(pr_file_paths_str)
-    except json.JSONDecodeError as e:
-        Logger.error(f'JSON parse error: {e}')
-        return []
-
-    flutter_files = pr_file_paths.get('flutter_packages', [])
-    if not flutter_files:
-        Logger.warn('flutter_files is empty')
-        return []
+        package_roots = daily_packages()
+    else:
+        package_roots = changed_packages_from_pr()
 
     project_root = Path(__file__).parent.parent.parent
     packages: Set[Tuple[str, str]] = set()
 
-    # Define possible ohos example path templates
-    path_templates = [
-        'packages/{pkg_name}/example/ohos',
-        'packages/{pkg_name}/{pkg_name}_ohos/example/ohos',
-        'packages/{pkg_name}/example/app/ohos',
-    ]
-
-    for file_path in flutter_files:
-        parts = file_path.split('/')
-        if len(parts) >= 2 and parts[0] == 'packages':
-            pkg_name = parts[1]
-            ohos_path = find_ohos_example_path(project_root, pkg_name, path_templates)
-            if ohos_path:
-                packages.add((pkg_name, str(ohos_path)))
-            else:
-                Logger.warn(f'{pkg_name} has no ohos example')
-
-    return sorted(packages, key=lambda x: x[0])
-
-
-def extract_packages_from_daily_config() -> List[Tuple[str, str]]:
-    """Read the daily_packages list from .ci_ohos.yaml and find ohos
-    example paths for each package."""
-    project_root = Path(__file__).parent.parent.parent
-    config_file = project_root / '.ci_ohos.yaml'
-    if not config_file.exists():
-        Logger.warn('.ci_ohos.yaml not found')
-        return []
-
-    try:
-        with open(config_file, 'r', encoding='utf-8') as f:
-            config = yaml.safe_load(f)
-    except Exception as e:
-        Logger.error(f'Failed to parse .ci_ohos.yaml: {e}')
-        return []
-
-    daily_list = config.get('daily_packages', [])
-    if not daily_list:
-        Logger.warn('daily_packages is empty in .ci_ohos.yaml')
-        return []
-
-    path_templates = [
-        'packages/{pkg_name}/example/ohos',
-        'packages/{pkg_name}/{pkg_name}_ohos/example/ohos',
-        'packages/{pkg_name}/example/app/ohos',
-    ]
-
-    packages: Set[Tuple[str, str]] = set()
-    for pkg_path in daily_list:
-        # pkg_path is like "packages/url_launcher/url_launcher_ohos"
-        parts = pkg_path.split('/')
-        if len(parts) >= 3:
-            pkg_name = parts[1]  # e.g. "url_launcher"
-            ohos_path = find_ohos_example_path(project_root, pkg_name, path_templates)
-            if ohos_path:
-                packages.add((pkg_name, str(ohos_path)))
-            else:
-                Logger.warn(f'{pkg_name} has no ohos example (may be Dart-only like pigeon)')
+    for pkg_root in package_roots:
+        parts = pkg_root.split('/')
+        if len(parts) < 2 or parts[0] != 'packages':
+            continue
+        pkg_name = parts[1]
+        ohos_path = find_ohos_example_path(project_root, pkg_name, PATH_TEMPLATES)
+        if ohos_path:
+            packages.add((pkg_name, str(ohos_path)))
+        else:
+            Logger.warn(f'{pkg_name} has no ohos example (may be Dart-only like pigeon)')
 
     return sorted(packages, key=lambda x: x[0])
 

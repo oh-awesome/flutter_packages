@@ -11,6 +11,9 @@
 #
 # Output: one TSV line per ohosTest project:
 #   <package_root>\t<ohos_project_dir>\t<module_name>\t<test_hap_hint>
+# An empty module_name is emitted as the placeholder '-': shell consumers
+# read with IFS=$'\t', which collapses consecutive tabs (IFS whitespace)
+# and would shift the remaining columns.
 #
 # Two project layouts exist in this repository:
 #   Type A - the plugin's own ohos module (e.g.
@@ -51,7 +54,8 @@ def _project_tuple(test_rel: str):
 
 def extract_module_name(module_json5: Path) -> str:
     """Best-effort extraction of the module "name" field from a
-    module.json5 (tolerates JSON5 comments/formatting)."""
+    module.json5 (tolerates JSON5 comments/formatting).
+    """
     try:
         text = module_json5.read_text(encoding='utf-8', errors='replace')
     except OSError:
@@ -94,7 +98,7 @@ def main() -> int:
 
     rows = locate_projects(packages)
     for pkg, project_dir, module_name, test_rel in rows:
-        print(f'{pkg}\t{project_dir}\t{module_name}\t{test_rel}')
+        print(f'{pkg}\t{project_dir}\t{module_name or "-"}\t{test_rel}')
     return 0
 
 

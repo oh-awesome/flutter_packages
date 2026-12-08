@@ -3,13 +3,14 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE_HW file.
 #
-# Single-machine staggered parallel shard scheduler - the flutter_packages
+# Single-machine bounded-concurrency shard scheduler - the flutter_packages
 # counterpart of flutter_flutter's run_parallel_shards.sh.
 #
-# Strategy: launch heavy shards first (packages with the most test files),
-# then stagger lighter shards after a delay. This avoids the initial
-# resource contention that occurs when many flutter test processes all
-# start compiling simultaneously.
+# Strategy: bounded concurrency pool with heavy-first (LPT) ordering -
+# launch the packages with the most test files first, keeping at most
+# MAX_CONCURRENT_SHARDS (default 8) shards running at any time. This caps
+# peak resource usage regardless of package count and avoids the blind
+# fixed-delay stagger of the former two-wave scheduler.
 #
 # Every shard runs with --branch-coverage; after all shards finish the
 # shard lcov files are merged into lcov.info and an HTML report is
@@ -44,6 +45,12 @@ ROUND_ID=$(date -d "@$ROUND_START_EPOCH" +unit_tests_%Y%m%d_%H%M%S 2>/dev/null |
 
 LOG_DIR="$WORK_DIR/Archive/out/unit_tests_logs"
 mkdir -p "$LOG_DIR"
+
+# Round window marker for the dashboard collector, and removal of the
+# previous round's per-shard metrics so stale files cannot leak into
+# this round's record.
+echo "$ROUND_START_EPOCH" > "$LOG_DIR/round_start_epoch.txt"
+find "$LOG_DIR/reports" -mindepth 2 -maxdepth 2 -type f -name 'metrics_*.json' -delete 2>/dev/null || true
 
 # --- Remove stale per-shard lcov files before launching --------------------
 find "$REPO_ROOT/packages" -type f -name 'lcov_*.info' -delete 2>/dev/null || true
@@ -82,44 +89,29 @@ done | sort -r -n | awk '{print $2}')
 
 # --- Helper: launch a shard -------------------------------------------------
 
+# Keyed by the full package path: basenames can collide across federated
+# plugin families (e.g. two <name>_ohos leaves), which would lose PIDs.
 declare -A SHARD_PIDS
-declare -A SHARD_LABELS
 
 launch_shard() {
     local pkg="$1"
     bash "$SCRIPT_DIR/run_package_shard.sh" "$pkg" &
     local pid=$!
-    local label
-    label=$(basename "$pkg")
-    SHARD_PIDS[$label]=$pid
-    SHARD_LABELS[$pid]=$label
-    echo "[$(date +%H:%M:%S)] START: $label (pid=$pid)"
+    SHARD_PIDS[$pkg]=$pid
+    echo "[$(date +%H:%M:%S)] START: $(basename "$pkg") (pid=$pid)"
 }
 
-# --- Wave scheduling ---------------------------------------------------------
-# Wave 1 (t=0): the heaviest half of the packages (most test files).
-# Wave 2 (t=2min): the rest. Small runs (<=4 packages) skip the stagger
-# delays entirely.
+# --- Bounded concurrency pool (heavy first) ----------------------------------
+# Peak concurrency is capped at MAX_CONCURRENT regardless of package count;
+# a new shard launches as soon as a slot frees up (no blind fixed delay).
 
-WAVE_DELAY=120
-if [ ${#PACKAGES[@]} -le 4 ]; then
-    WAVE_DELAY=0
-fi
+MAX_CONCURRENT="${MAX_CONCURRENT_SHARDS:-8}"
 
 mapfile -t SORTED_ARR <<< "$SORTED_PACKAGES"
-HALF=$(( (${#SORTED_ARR[@]} + 1) / 2 ))
 
-echo "[$(date +%H:%M:%S)] Wave 1: launching ${HALF} heavy shard(s)"
-for ((i = 0; i < HALF; i++)); do
-    launch_shard "${SORTED_ARR[$i]}"
-done
-
-if [ $WAVE_DELAY -gt 0 ]; then
-    sleep $WAVE_DELAY
-fi
-
-echo "[$(date +%H:%M:%S)] Wave 2: launching $(( ${#SORTED_ARR[@]} - HALF )) lighter shard(s)"
-for ((i = HALF; i < ${#SORTED_ARR[@]}; i++)); do
+echo "[$(date +%H:%M:%S)] Launching ${#SORTED_ARR[@]} shard(s), max $MAX_CONCURRENT concurrent"
+for ((i = 0; i < ${#SORTED_ARR[@]}; i++)); do
+    while [ "$(jobs -rp | wc -l)" -ge "$MAX_CONCURRENT" ]; do sleep 5; done
     launch_shard "${SORTED_ARR[$i]}"
 done
 
@@ -128,12 +120,12 @@ done
 FAILED_SHARDS=()
 PASSED_SHARDS=()
 
-for label in "${!SHARD_PIDS[@]}"; do
-    pid=${SHARD_PIDS[$label]}
-    if wait $pid; then
-        PASSED_SHARDS+=("$label")
+for pkg in "${!SHARD_PIDS[@]}"; do
+    pid=${SHARD_PIDS[$pkg]}
+    if wait "$pid"; then
+        PASSED_SHARDS+=("$pkg")
     else
-        FAILED_SHARDS+=("$label")
+        FAILED_SHARDS+=("$pkg")
     fi
 done
 
@@ -213,12 +205,19 @@ if [ ${#LCOV_FILES[@]} -gt 0 ]; then
             /^BRDA:/ {
                 split(substr($0, 6), a, ",");
                 key = sf SUBSEP a[1] SUBSEP a[2] SUBSEP a[3];
+                taken = (a[4] != "-" && a[4] + 0 > 0) ? 1 : 0;
                 if (!(key in seen)) {
-                    seen[key] = 1; total++;
-                    if (a[4] != "-" && a[4] + 0 > 0) hit++;
+                    seen[key] = taken; total++;
+                } else {
+                    # Same branch recorded by several shards: hit if ANY
+                    # shard took it (first-record-wins would undercount).
+                    seen[key] = seen[key] || taken;
                 }
             }
-            END { printf "%d %d\n", total + 0, hit + 0 }
+            END {
+                for (k in seen) hit += seen[k];
+                printf "%d %d\n", total + 0, hit + 0
+            }
         ' "$MERGED_LCOV")"
     STATUS_DIR="$LOG_DIR/reports/coverage_runs/$ROUND_ID"
     mkdir -p "$STATUS_DIR"

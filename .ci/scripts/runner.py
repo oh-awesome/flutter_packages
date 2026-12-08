@@ -216,8 +216,10 @@ class Runner:
         steps = self.config.get(f'{stage}_steps', [])
 
         if not steps:
-            Logger.warn(f"No {stage} steps found in config")
-            return True
+            # Fail closed: an unknown/empty stage must not report success
+            # (a typo in the pipeline entry would silently pass the gate).
+            Logger.error(f"No {stage} steps found in config (unknown or empty stage)")
+            return False
 
         self.success_count = 0
         self.fail_count = 0
@@ -344,7 +346,7 @@ def main():
     """Main entry point.
 
     Usage: runner.py <stage>
-      stage - preparation | compilation | test | daily_test
+      stage - preparation | compilation | test | arkts_ut | integration
     """
     if len(sys.argv) > 1:
         stage = sys.argv[1]

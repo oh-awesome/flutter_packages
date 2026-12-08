@@ -27,6 +27,7 @@ daily_packages:
   - packages/file_selector/file_selector_ohos
   - packages/in_app_purchase/in_app_purchase_ohos
   - packages/local_auth/local_auth_ohos
+  - packages/quick_actions/quick_actions_ohos
   - packages/pigeon
 
 # Environment variables
@@ -123,28 +124,21 @@ compilation_steps:
     required: false
 
 # ArkTS UT steps - the UT pipeline's compile (entry: compile.sh packages_UT).
-# Builds HAPs and packages the ArkTS UT resources (ohosTest HAPs +
-# tests@packages_UT driver) into Archive/out/tests on its own machine,
-# mirroring flutter_flutter's flutter_UT packaging inside its compile.
+# Resource packaging only, on its own machine: enumerate the plugins with an
+# ohosTest example, write the config + packages.list and clone the
+# tests@packages_UT driver into Archive/out/tests. No HAP builds here - the
+# device machine rebuilds each ohosTest signed + coverage-instrumented from
+# source (fixtures included); sizeInfo is covered by the daily compilation
+# pipeline, so no compile-side dashboard record is produced here.
 arkts_ut_steps:
-  - name: Build haps
-    script: .ci/scripts/build_haps.sh
-    description: Build haps for changed packages (fixture apps for the UT)
-    required: true
-
   - name: Prepare ArkTS UT
     script: .ci/scripts/prepare_arkts_ut.sh
     description: >
-      Build ohosTest HAPs and assemble the UT resource package (hap
-      files + config) under Archive/out/tests for the external ArkTS UT
-      pipeline (tests@packages_UT driver).
+      Assemble the ArkTS UT resource package (config + packages.list +
+      tests@packages_UT driver) under Archive/out/tests. The device
+      machine rebuilds the ohosTest HAPs (signed + instrumented) from
+      source; no HAPs are built on this node.
     required: true
-
-  - name: Collect Dashboard Data (compile)
-    script: .ci/scripts/collect_packages_unit_dashboard.sh
-    args: ["--compile"]
-    description: Compile-side dashboard record from the archived HAPs (non-fatal).
-    required: false
 
 # Integration steps - resource packaging only (entry: compile.sh <tests_branch>,
 # e.g. `compile.sh packages`). Mirrors flutter_flutter's integration_gate /
@@ -182,9 +176,10 @@ test_steps:
     script: .ci/scripts/run_parallel_shards.sh
     description: >
       Run Dart unit tests for changed packages in parallel shards
-      (one shard per package, heavy first, staggered waves), each shard
-      with --branch-coverage; merge shard lcov files and generate an
-      HTML coverage report. Required step: unit tests gate this stage.
+      (one shard per package, heavy first, bounded concurrency pool),
+      each shard with --branch-coverage; merge shard lcov files and
+      generate an HTML coverage report. Required step: unit tests gate
+      this stage.
     required: true
 
   - name: Collect Dashboard Data

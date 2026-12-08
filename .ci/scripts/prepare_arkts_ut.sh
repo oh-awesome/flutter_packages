@@ -60,6 +60,10 @@ PROJECTS_OUTPUT=$(python3 "$SCRIPT_DIR/locate_ohos_test_projects.py" "$MODE") ||
 }
 PROJECTS=()
 while IFS=$'\t' read -r pkg_root project_dir module_name test_rel; do
+    # The locator emits '-' for an empty module_name: IFS=$'\t' read
+    # collapses consecutive tabs (tab is IFS whitespace), which would
+    # shift the remaining columns. Normalize the placeholder back.
+    [ "$module_name" = "-" ] && module_name=""
     [ -n "$pkg_root" ] && PROJECTS+=("$pkg_root|$project_dir|$module_name|$test_rel")
 done <<< "$PROJECTS_OUTPUT"
 
@@ -86,6 +90,9 @@ log_info "Preparing ArkTS UT resources for ${#BUILDABLE[@]} package(s) (device-m
 
 if [ -n "$TESTS_BRANCH" ]; then
     log_info "Cloning tests repo (branch: $TESTS_BRANCH)"
+    # A leftover tests checkout (e.g. preparation's Prepare Tests cloned
+    # another branch) would make a bare clone fail; start clean.
+    rm -rf "$PROJECT_DIR/tests"
     (cd "$PROJECT_DIR" && git clone -b "$TESTS_BRANCH" "$TESTS_URL") || {
         log_error "Failed to clone $TESTS_URL@$TESTS_BRANCH"
         exit 1
@@ -101,17 +108,23 @@ mkdir -p "$RESOURCE_DIR"
 
 # --- Config files -------------------------------------------------------------
 
+base_branch="${TARGET_BRANCH:-oh-3.44.9-dev}"
+echo "$base_branch" > "$RESOURCE_DIR/packages.base_branch"
+
 flutter_version=""
 if [ -d "$PROJECT_DIR/flutter_flutter" ]; then
     flutter_version=$(git -C "$PROJECT_DIR/flutter_flutter" rev-parse --abbrev-ref HEAD 2>/dev/null)
 fi
+if [ -z "$flutter_version" ] || [ "$flutter_version" = "HEAD" ]; then
+    # Missing checkout or detached HEAD ("HEAD"): fall back to the
+    # target/base branch instead of writing an empty flutter.version.
+    flutter_version="$base_branch"
+    log_info "flutter_flutter missing/detached; flutter.version fallback: $flutter_version"
+fi
 echo "$flutter_version" > "$RESOURCE_DIR/flutter.version"
 
-base_branch="${TARGET_BRANCH:-oh-3.44.9-dev}"
-echo "$base_branch" > "$RESOURCE_DIR/packages.base_branch"
-
 if [ -n "${PR_URL:-}" ]; then
-    pr_no=$(echo "$PR_URL" | grep -oP 'merge_requests/\K[0-9]+')
+    pr_no=$(extract_pr_no "$PR_URL")
     if [ -n "$pr_no" ]; then
         echo "$pr_no" > "$RESOURCE_DIR/packages.pr_no"
     fi
@@ -126,7 +139,11 @@ done > "$RESOURCE_DIR/packages.list"
 if [ -n "$TESTS_BRANCH" ]; then
     mkdir -p "$ARCHIVE_DIR"
     rm -rf "$ARCHIVE_DIR/tests"
-    run_cmd "mv $PROJECT_DIR/tests $ARCHIVE_DIR/tests"
+    run_cmd "mv $PROJECT_DIR/tests $ARCHIVE_DIR/tests" || {
+        log_error "Failed to move tests to $ARCHIVE_DIR/tests"
+        exit 1
+    }
+    RESOURCE_DIR="$ARCHIVE_DIR/tests/resource"
 fi
 
 log_info "ArkTS UT resource package prepared at $RESOURCE_DIR"

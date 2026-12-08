@@ -34,12 +34,13 @@ prepare_integration_test() {
     if [[ -d "$flutter_dir" ]]; then
         flutter_version=$(git -C "$flutter_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
     fi
-    if [[ -z "$flutter_version" ]]; then
-        # Standalone integration pipeline (no preCompile): no flutter
-        # checkout exists; the flutter branch under test equals the
-        # packages base branch (same value Prepare Flutter clones).
-        flutter_version="$base_branch"
-        log_info "flutter_flutter not present; flutter.version from base branch: $flutter_version"
+    if [[ -z "$flutter_version" || "$flutter_version" == "HEAD" ]]; then
+        # No flutter checkout (standalone integration pipeline without
+        # preCompile) or a detached HEAD ("HEAD"): the flutter branch
+        # under test equals the target branch, else the packages base
+        # branch (same value Prepare Flutter clones).
+        flutter_version="${TARGET_BRANCH:-$base_branch}"
+        log_info "flutter_flutter missing/detached; flutter.version fallback: $flutter_version"
     fi
     log_info "flutter.version: $flutter_version"
     echo "$flutter_version" > "$resource_dir/flutter.version"
@@ -51,7 +52,7 @@ prepare_integration_test() {
     # falls back to the synced branch when packages.pr_no is absent.
     local pr_no=""
     if [[ -n "${PR_URL:-}" ]]; then
-        pr_no=$(echo "$PR_URL" | grep -oP 'merge_requests/\K[0-9]+')
+        pr_no=$(extract_pr_no "$PR_URL")
     fi
     if [[ -n "$pr_no" ]]; then
         log_info "packages.pr_no: $pr_no"
@@ -63,7 +64,10 @@ prepare_integration_test() {
     log_info "Moving tests to archive directory"
     mkdir -p "$ARCHIVE_DIR"
     rm -rf "$ARCHIVE_DIR/tests"
-    run_cmd "mv $PROJECT_DIR/tests $ARCHIVE_DIR/"
+    run_cmd "mv $PROJECT_DIR/tests $ARCHIVE_DIR/" || {
+        log_error "Failed to move tests to $ARCHIVE_DIR"
+        exit 1
+    }
 
     log_info "Integration test preparation completed"
 }
