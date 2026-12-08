@@ -224,20 +224,28 @@ class Runner:
         self.success_count = 0
         self.fail_count = 0
 
+        # A required-step failure stops the normal flow, but steps marked
+        # alwaysRun (e.g. dashboard collection) still execute so a failed
+        # daily round still produces its report instead of aborting silently.
+        required_failed = False
         for step in steps:
+            name = step.get('name', 'Unknown Step')
+            if required_failed and not step.get('alwaysRun', False):
+                Logger.info(f"⏭ {name} skipped (a prior required step failed)")
+                continue
             if self.execute_step(step):
                 self.success_count += 1
             else:
                 self.fail_count += 1
                 required = step.get('required', True)
                 if required:
-                    Logger.error("Required step failed, stopping execution")
-                    return False
+                    Logger.error("Required step failed; only alwaysRun steps will still run")
+                    required_failed = True
 
         Logger.step("Steps Summary")
         Logger.info(f"Succeeded: {self.success_count}, Failed: {self.fail_count}")
 
-        return True
+        return not required_failed
 
     def run(self, stage: str) -> int:
         """Main execution flow"""
