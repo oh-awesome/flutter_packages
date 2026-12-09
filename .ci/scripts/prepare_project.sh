@@ -29,8 +29,13 @@ prepare_project() {
 
     log_info "Rebasing to $target_branch"
     if ! run_cmd "git rebase remotes/gitcode/$target_branch"; then
-        log_error "Rebase failed!"
-        exit 1
+        log_warn "Rebase failed; falling back to merge with $target_branch"
+        run_cmd "git rebase --abort"
+        if ! run_cmd "git merge remotes/gitcode/$target_branch --no-edit"; then
+            log_error "Merge fallback failed!"
+            exit 1
+        fi
+        log_info "Kept the merge state (PR carries cross-branch merge history that cannot be linearized)"
     fi
 
     log_info "Git status after rebase"
