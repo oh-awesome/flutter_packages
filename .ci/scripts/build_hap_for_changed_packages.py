@@ -36,8 +36,24 @@ def extract_packages_from_pr() -> List[Tuple[str, str]]:
         package_roots = changed_packages_from_pr()
 
     project_root = Path(__file__).parent.parent.parent
-    packages: Set[Tuple[str, str]] = set()
+    return resolve_example_packages(package_roots, project_root)
 
+
+def resolve_example_packages(
+    package_roots: List[str],
+    project_root: Path
+) -> List[Tuple[str, str]]:
+    """Map changed package roots to (owner_leaf, ohos_example_path) pairs.
+
+    The HAP archive name / dashboard recordId / sizeInfo key must be the
+    plugin that actually OWNS the located example, not the changed sub-package:
+    find_ohos_example_path resolves the example by family name and always hits
+    the family's _ohos leaf (e.g. a camera_android change builds the camera_ohos
+    example). Deriving the owner from the example path keeps the archive name
+    aligned with the built artifact, and dedups multiple changed sub-packages
+    of one family that share a single example.
+    """
+    packages: Set[Tuple[str, str]] = set()
     for pkg_root in package_roots:
         parts = pkg_root.split('/')
         if len(parts) < 2 or parts[0] != 'packages':
@@ -45,11 +61,25 @@ def extract_packages_from_pr() -> List[Tuple[str, str]]:
         pkg_name = parts[1]
         ohos_path = find_ohos_example_path(project_root, pkg_name, PATH_TEMPLATES)
         if ohos_path:
-            packages.add((pkg_name, str(ohos_path)))
+            owner = example_owner_leaf(ohos_path, project_root)
+            packages.add((owner, str(ohos_path)))
         else:
             Logger.warn(f'{pkg_name} has no ohos example (may be Dart-only like pigeon)')
-
     return sorted(packages, key=lambda x: x[0])
+
+
+def example_owner_leaf(ohos_path: Path, project_root: Path) -> str:
+    """The plugin leaf owning an example: the path segment just before
+    'example' (packages/camera/camera_ohos/example/ohos -> camera_ohos;
+    packages/pigeon/example/app/ohos -> pigeon).
+    """
+    parts = Path(ohos_path).relative_to(project_root).parts
+    if 'example' in parts:
+        idx = parts.index('example')
+        if idx > 0:
+            return parts[idx - 1]
+    # Unexpected layout: fall back to the leaf above the trailing ohos dir.
+    return parts[-2] if len(parts) >= 2 else Path(ohos_path).name
 
 
 def find_ohos_example_path(

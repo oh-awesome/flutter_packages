@@ -3,14 +3,15 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE_HW file.
 
-"""Packages unit-test dashboard collector: one aggregate record per test
-round, plus OBS daily-file archiving (--archive).
+"""Packages unit-test dashboard collector: one record per plugin per day,
+plus OBS daily-file archiving (--archive).
 
 Ported from flutter_flutter ci/scripts/collect_sdk_unit_dashboard.py and
-adapted for flutter_packages: per-package shards, device-HAP sizeInfo.
+adapted for flutter_packages: per-package shards, per-plugin records with
+test-type blocks (dartTestInfo) and per-plugin example-HAP sizeInfo.
 
 Contract schema (vendored, keep in sync with CPF-Flutter/tests docs):
-.ci/resources/framework-data.schema.json
+.ci/resources/framework-data.schema.json (1.1.0)
 
 The 'Collect Dashboard Data' test step runs this script once after the
 shard step of every ci/compile.sh test round; a round is the execution logs the
@@ -18,19 +19,24 @@ shards leave under <unit_tests_logs> (dart-test machine reports
 reports/<shard>/metrics_*.json, one JSON Lines file per `dart test`
 invocation):
 
-  round aggregation -> one record -> validation (zero write on failure)
+  round aggregation -> one record per plugin (recordId
+    flutter-{branch}-{plugin}-{YYYYMMDD}-001, frameworkVersion
+    {branch}/{plugin}) -> validation (zero write on failure)
     -> <unit_tests_logs>/framework-data.json
        + per-round copy dashboard/framework-data_<round_id>.json
     -> --archive then merges every pending per-round copy into the OBS
-       daily file cloud_test://flutter/daily_data/<yyyymmdd>/
-       framework-data.json via the cipd `archive` CLI: session-key
-       idempotent merge (sourceRunId/runnerModule/buildHost, same key
-       family as the CPF-Flutter/tests collector so both record families
-       merge alike) with read-back verification; archived files move to
-       dashboard/uploaded/, invalid ones to dashboard/rejected/. The
-       CLI's $HOME obsutil config is self-bootstrapped with a best-effort
-       `archive init` and, when this run created it, removed again with
-       `archive uninstall` after the uploads.
+       daily file cloud_test://fluttertpc/daily_data/<yyyymmdd>/
+       framework-data.json via the cipd `archive` CLI: recordId-keyed
+       FIELD-LEVEL merge (same recordId: the incoming dartTestInfo /
+       arktsTestInfo / integrationTestInfo / sizeInfo blocks overwrite
+       their own type, other types are preserved, the main testInfo is
+       recomputed from all type blocks, buildInfo/reportTime take the
+       latest, customFields merge by key) with read-back verification;
+       archived files move to dashboard/uploaded/, invalid ones to
+       dashboard/rejected/. The CLI's $HOME obsutil config is
+       self-bootstrapped with a best-effort `archive init` and, when this
+       run created it, removed again with `archive uninstall` after the
+       uploads.
 
 The round window is --round-start/--round-end when given (metric files
 are kept only inside [start, end]), else the scheduler's
@@ -43,6 +49,7 @@ and the exit code is non-zero only so the caller can surface a warning.
 """
 
 import argparse
+import copy
 import json
 import os
 import platform
@@ -61,16 +68,28 @@ FLUTTER_ROOT = Path(__file__).resolve().parents[2]  # flutter_packages repo root
 TZ = timezone(timedelta(hours=8))  # record timestamps use +08 wall clock
 MB = 1048576
 MODULE = 'FlutterPackagesUnitTest'
+LIBRARY = 'flutter_packages'  # customFields.library: source library identity
+SCHEMA_VERSION = '1.1.0'
 SOURCE_REPO_URL = 'https://gitcode.com/CPF-Flutter/flutter_packages'
 PR_URL_TEMPLATE = 'https://gitcode.com/CPF-Flutter/flutter_packages/pull/{}'
 DEFAULT_BUILD_COMMAND = 'bash third_party/flutter_packages/.ci/compile.sh test'
 # Device HAPs built by the compile stage (build_haps.sh) and archived under
-# $WORK_DIR/Archive/out; the round's sizeInfo measures their total size.
+# $WORK_DIR/Archive/out as {plugin}-default-unsigned.hap; each plugin
+# record's sizeInfo measures its own example-app HAP (optional per record).
+HAP_SUFFIX = '-default-unsigned.hap'
+# Per-shard lcov written by run_package_shard.sh (COVERAGE_OUT) into the
+# package's coverage dir: packages/<pkg_root>/coverage/lcov_<plugin>.info.
+LCOV_NAME_RE = re.compile(r'^lcov_(.+)\.info$')
+# basicInfo test-type blocks (schema 1.1.0); field-level merge overwrites
+# each block as a whole and recomputes the main testInfo from all of them.
+TEST_TYPE_BLOCKS = ('dartTestInfo', 'arktsTestInfo', 'integrationTestInfo')
 
-# Seq is zero-padded to 3 digits but grows past 999 on busy days; the
-# merge side formats '%03d', which yields 4+ digits there, so the
-# validation must accept any width >= 3 (RECID_SEQ_RE already uses \d+).
-RECORD_ID_RE = re.compile(r'^(\S+)-(\d{8})-(\d{3,})$')
+# Per-plugin records use the fixed sequence 001 (one record per plugin per
+# day, recordId flutter-{branch}-{plugin}-{YYYYMMDD}-001); the merge side
+# still formats '%03d' for legacy fallback ids, which yields 4+ digits past
+# 999, so validation accepts any width >= 3 (RECID_SEQ_RE uses \d+).
+# recordId components are restricted to [A-Za-z0-9._-] (no slashes).
+RECORD_ID_RE = re.compile(r'^([A-Za-z0-9._-]+)-(\d{8})-(\d{3,})$')
 METRICS_NAME_RE = re.compile(r'^metrics_(\d{13,19})\.json$')
 # Accept both gitcode MR URL forms: merge_requests/<n> and pull/<n>.
 PR_NO_RE = re.compile(r'(?:merge_requests|pull)/(\d+)')
@@ -361,6 +380,8 @@ def collect_round(files):
         agg = shards.setdefault(shard, {
             'label': shard, 'files': 0, 'suites': 0, 'passed': 0,
             'failed': 0, 'skipped': 0, 'run_failed': False, 'failures': [],
+            'unfinished': 0, 'parse_errors': 0,
+            'first_start': None, 'last_end': None,
         })
         agg['files'] += 1
         agg['suites'] += stats.suites
@@ -368,6 +389,14 @@ def collect_round(files):
         agg['failed'] += stats.failed
         agg['skipped'] += stats.skipped
         agg['failures'].extend(stats.failures)
+        agg['unfinished'] += stats.unfinished
+        agg['parse_errors'] += stats.parse_errors
+        if stats.start_epoch and (agg['first_start'] is None or
+                                  stats.start_epoch < agg['first_start']):
+            agg['first_start'] = stats.start_epoch
+        if stats.end_epoch and (agg['last_end'] is None or
+                                stats.end_epoch > agg['last_end']):
+            agg['last_end'] = stats.end_epoch
         if stats.done_success is not True:
             agg['run_failed'] = True  # failed run or no 'done' at all
     for agg in shards.values():
@@ -422,41 +451,31 @@ def _flutter_sdk_root_from_path():
 
 
 def measure_hap_artifacts():
-    """Size snapshot for the record's sizeInfo, as (bytes, source).
+    """Per-plugin HAP sizes: {plugin_name: bytes} from the archive dir.
 
-    Prefers the archived device HAPs (Archive/out/*-unsigned.hap,
-    source='haps'); on test nodes without HAP artifacts, falls back to
-    the flutter SDK directory size (source='sdk'), mirroring
-    flutter_flutter's engine-artifact measurement. (None, None) when
-    neither is available.
+    The compile stage (build_haps.sh) archives each example-app HAP as
+    $WORK_DIR/Archive/out/{plugin}-default-unsigned.hap; the plugin name
+    is the file-name prefix before HAP_SUFFIX. A plugin without an
+    archived HAP is simply absent from the dict (its record then omits
+    sizeInfo, which schema 1.1.0 allows). Empty dict when WORK_DIR is
+    unset or the archive dir holds no HAPs.
     """
+    sizes = {}
     work_dir = os.environ.get('WORK_DIR', '')
     if not work_dir:
-        return None, None
+        return sizes
     root = Path(work_dir) / 'Archive/out'
-    if root.is_dir():
-        total = 0
-        for path in root.glob('*-unsigned.hap'):
-            try:
-                total += path.stat().st_size
-            except OSError:
-                pass
-        if total:
-            return total, 'haps'
-    # Fallback: measure the flutter SDK directory (available on both
-    # compile and test nodes via repo sync)
-    sdk_root = _flutter_sdk_root_from_path()
-    if sdk_root is not None:
-        total = 0
-        for dirpath, _dirs, files in os.walk(str(sdk_root)):
-            for name in files:
-                try:
-                    total += os.stat(os.path.join(dirpath, name)).st_size
-                except OSError:
-                    pass
-        if total:
-            return total, 'sdk'
-    return None, None
+    if not root.is_dir():
+        return sizes
+    for path in sorted(root.glob('*' + HAP_SUFFIX)):
+        plugin = path.name[:-len(HAP_SUFFIX)]
+        if not plugin:
+            continue
+        try:
+            sizes[plugin] = path.stat().st_size
+        except OSError:
+            pass
+    return sizes
 
 
 def dart_sdk_version():
@@ -489,20 +508,19 @@ def extract_pr_no():
 # Record building + validation
 # ---------------------------------------------------------------------------
 
-def _failed_case_details(shards):
-    """failedCaseDetails list from per-shard failure items."""
+def _failed_case_details(failures):
+    """failedCaseDetails list from one plugin's failure items."""
     details = []
-    for shard in shards.values():
-        for item in shard['failures']:
-            cid = '%s#%s' % (item['suite'], item['name'])
-            detail = {'caseId': cid, 'caseName': item['name'],
-                      'module': MODULE}
-            reason = item['reason']
-            if reason:
-                if len(reason) > REASON_MAX:
-                    reason = reason[:REASON_MAX] + '...'
-                detail['reason'] = reason
-            details.append(detail)
+    for item in failures:
+        cid = '%s#%s' % (item['suite'], item['name'])
+        detail = {'caseId': cid, 'caseName': item['name'],
+                  'module': MODULE}
+        reason = item['reason']
+        if reason:
+            if len(reason) > REASON_MAX:
+                reason = reason[:REASON_MAX] + '...'
+            detail['reason'] = reason
+        details.append(detail)
     return details
 
 
@@ -520,145 +538,293 @@ def _pr_fields(pr_no):
     ]
 
 
-def load_coverage_run(log_dir, ctx, commit):
-    """Return the latest coverage status belonging to this source and round."""
-    if not commit:
-        return None
-    runs_dir = Path(log_dir) / 'reports' / 'coverage_runs'
-    if not runs_dir.is_dir():
-        return None
-    candidates = []
-    for path in runs_dir.glob('*/status.txt'):
-        try:
-            fields = {}
-            for line in path.read_text(encoding='utf-8').splitlines():
-                key, separator, value = line.partition('=')
-                if separator:
-                    fields[key] = value
-            modified = path.stat().st_mtime
-            brda = int(fields.get('brda', ''))
-            brda_hit = int(fields.get('brda_hit', ''))
-        except (OSError, ValueError):
-            continue
-        if fields.get('run_id') != path.parent.name:
-            continue
-        if fields.get('source_head') != commit:
-            continue
-        if fields.get('status') not in (
-                'running', 'complete', 'missing_branch_data', 'partial',
-                'report_failed'):
-            continue
-        if brda < 0 or brda_hit < 0 or brda_hit > brda:
-            continue
-        # A final coverage status is written after the test metrics. Its mtime
-        # must not predate this round; an older run for the same commit is stale.
-        if modified < ctx['round_start']:
-            continue
-        candidates.append((modified, fields))
-    if not candidates:
-        return None
+def scan_plugin_lcov_files(repo_root, round_start=None):
+    """Map plugin name -> its per-shard lcov file under packages/.
 
-    # Prefer a terminal status over a still-running one: a newer 'running'
-    # status.txt (e.g. a re-triggered coverage run) must not shadow the
-    # finished result of this round. Within a tier the newest mtime wins.
-    def rank(item):
-        status = item[1].get('status')
-        tier = 2 if status == 'complete' else (
-            0 if status == 'running' else 1)
-        return tier, item[0]
-    return max(candidates, key=rank)[1]
+    run_package_shard.sh writes COVERAGE_OUT =
+    <pkg_root>/coverage/lcov_<plugin>.info where plugin = basename of the
+    package root; package roots sit one or two levels below packages/
+    (packages/pigeon, packages/camera/camera_ohos). When round_start is
+    given, files whose mtime predates it are stale leftovers and skipped
+    (the scheduler also deletes them before each round). On a basename
+    collision the newest mtime wins.
+    """
+    found = {}
+    packages_dir = Path(repo_root) / 'packages'
+    if not packages_dir.is_dir():
+        return found
+    for pattern in ('*/coverage/lcov_*.info', '*/*/coverage/lcov_*.info'):
+        for path in packages_dir.glob(pattern):
+            m = LCOV_NAME_RE.match(path.name)
+            if not m:
+                continue
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                continue
+            if round_start is not None and modified < round_start:
+                continue
+            plugin = m.group(1)
+            prev = found.get(plugin)
+            if prev is None or modified > prev.stat().st_mtime:
+                found[plugin] = path
+    return found
 
 
-def _coverage_custom_fields(coverage):
-    """Coverage fields for the OBS dashboard; never invent a zero percent."""
-    if not coverage:
-        return []
-    run_id = coverage['run_id']
-    fields = [
-        {'key': 'dartCoverageStatus', 'label': 'Dart Coverage Status',
-         'valueType': 'enum', 'value': coverage['status'],
-         'description': 'Coverage run %s; complete/missing_branch_data/'
-                        'partial/report_failed/running (running = coverage '
-                        'still in progress at collect time; terminal '
-                        'statuses are preferred over running)' % run_id},
-    ]
-    brda = int(coverage['brda'])
-    brda_hit = int(coverage['brda_hit'])
-    if coverage['status'] == 'complete' and brda > 0:
-        fields.extend([
-            {'key': 'dartBranchCoverage', 'label': 'Dart Branch Coverage',
-             'valueType': 'number',
-             'value': round(brda_hit / brda * 100, 2), 'unit': '%',
-             'description': 'Covered unique BRDA records / total unique '
-                            'BRDA records'},
-            {'key': 'dartBranchCoverageDetail', 'label': 'Dart Branch Coverage Detail',
-             'valueType': 'string', 'value': '%d/%d' % (brda_hit, brda),
-             'description': 'Covered/total unique BRDA records in run %s' %
-                            run_id},
-        ])
+def parse_lcov_file(path):
+    """Parse one lcov tracefile into (hit, total) per coverage dimension.
+
+    Returns {'branch': (hit, total), 'line': (hit, total),
+             'function': (hit, total)}.
+
+    - BRDA: unique (SF, line, block, branch) records; a branch is hit when
+      ANY record reports taken > 0 ('-' = not taken), matching the merged
+      coverage awk algorithm.
+    - DA: unique (SF, line) records; hit when any count > 0.
+    - Functions: FNF/FNH summary records when present (summed across file
+      sections); otherwise FN records define the function set and FNDA
+      execution counts mark hits. Dart's own lcov output carries no
+      function records, so function coverage is (0, 0) -> null there.
+
+    Unparsable lines are skipped; an unreadable file yields all zeros.
+    """
+    branch_seen = {}
+    line_seen = {}
+    fn_seen = {}
+    fnf_total = fnh_total = 0
+    has_fn_summary = False
+    sf = ''
+    try:
+        fh = open(path, encoding='utf-8', errors='replace')
+    except OSError:
+        return {'branch': (0, 0), 'line': (0, 0), 'function': (0, 0)}
+    with fh:
+        for line in fh:
+            line = line.strip()
+            if line.startswith('SF:'):
+                sf = line[3:]
+            elif line.startswith('BRDA:'):
+                parts = line[5:].split(',')
+                if len(parts) < 4:
+                    continue
+                try:
+                    taken = parts[3] != '-' and int(parts[3]) > 0
+                except ValueError:
+                    continue
+                key = (sf, parts[0], parts[1], parts[2])
+                branch_seen[key] = branch_seen.get(key, False) or taken
+            elif line.startswith('DA:'):
+                parts = line[3:].split(',')
+                if len(parts) < 2:
+                    continue
+                try:
+                    hit = int(parts[1]) > 0
+                except ValueError:
+                    continue
+                key = (sf, parts[0])
+                line_seen[key] = line_seen.get(key, False) or hit
+            elif line.startswith('FNF:'):
+                try:
+                    fnf_total += int(line[4:])
+                    has_fn_summary = True
+                except ValueError:
+                    pass
+            elif line.startswith('FNH:'):
+                try:
+                    fnh_total += int(line[4:])
+                    has_fn_summary = True
+                except ValueError:
+                    pass
+            elif line.startswith('FN:'):
+                # FN:<line>,<name> (lcov <= 1.x) or FN:<start>,<end>,<name>
+                parts = line[3:].split(',')
+                if len(parts) >= 2:
+                    fn_seen[(sf, parts[-1])] = False
+            elif line.startswith('FNDA:'):
+                parts = line[5:].split(',')
+                if len(parts) >= 2:
+                    try:
+                        hit = int(parts[0]) > 0
+                    except ValueError:
+                        continue
+                    key = (sf, parts[1])
+                    fn_seen[key] = fn_seen.get(key, False) or hit
+    if has_fn_summary:
+        function = (fnh_total, fnf_total)
+    else:
+        function = (sum(1 for hit in fn_seen.values() if hit), len(fn_seen))
+    return {
+        'branch': (sum(1 for hit in branch_seen.values() if hit),
+                   len(branch_seen)),
+        'line': (sum(1 for hit in line_seen.values() if hit),
+                 len(line_seen)),
+        'function': function,
+    }
+
+
+def _coverage_percent(hit, total):
+    """hit/total as a 0~100 percentage (2 decimals); null without data."""
+    return round(hit / total * 100, 2) if total > 0 else None
+
+
+# Raw hit/total per dimension, kept in the type blocks (testTypeBlock allows
+# extra fields) so the daily merge can sum them across languages.
+_COVERAGE_COUNT_KEYS = (
+    ('branch', 'branchHit', 'branchTotal'),
+    ('line', 'lineHit', 'lineTotal'),
+    ('function', 'functionHit', 'functionTotal'))
+
+
+def _coverage_count_fields(counts):
+    """Raw hit/total per dimension from a {dim: (hit, total)} lcov map."""
+    fields = {}
+    for dim, hit_key, total_key in _COVERAGE_COUNT_KEYS:
+        hit, total = counts.get(dim, (0, 0))
+        if total > 0:
+            fields[hit_key] = hit
+            fields[total_key] = total
     return fields
 
 
-def _custom_fields(shards, totals, ctx, shard_failures, coverage):
-    """customFields list: identity, PR link, coverage and round counters."""
+def _coverage_count(value):
+    """Raw coverage count as int; a malformed remote value counts as 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _combined_unit_coverage_fields(basic):
+    """Combined dart+arkts unit-test coverage (summed hit/total per dimension)
+    as customFields; recomputed on every merge. Integration is not a unit
+    test and is excluded.
+    """
+    blocks = [basic.get(k) for k in ('dartTestInfo', 'arktsTestInfo')]
+    blocks = [b for b in blocks if isinstance(b, dict)]
+    fields = []
+    for dim, hit_key, total_key in _COVERAGE_COUNT_KEYS:
+        hit = sum(_coverage_count(b.get(hit_key, 0)) for b in blocks)
+        total = sum(_coverage_count(b.get(total_key, 0)) for b in blocks)
+        if total <= 0:
+            continue
+        pct = round(hit / total * 100, 2)
+        fields.append({
+            'key': 'unitTest' + dim[0].upper() + dim[1:] + 'CoveragePercent',
+            'label': 'Unit Test %s Coverage %%' % dim.capitalize(),
+            'valueType': 'number', 'value': pct, 'unit': '%',
+            'description': 'Combined Dart + ArkTS unit-test %s coverage '
+                           '(summed hit/total across languages)' % dim})
+    return fields
+
+
+def _plugin_coverage_fields(lcov_path):
+    """Coverage fields of one plugin's dartTestInfo from its shard lcov.
+
+    Percentages are always present (null when there is no data -- never a
+    fabricated 0). coverageStatus is derived per plugin: 'complete' when
+    branch data exists, 'missing_branch_data' when the lcov carries no
+    BRDA records; omitted entirely when there is no coverage data at all
+    (e.g. pure-Dart shards run without coverage by design).
+    """
+    counts = parse_lcov_file(lcov_path) if lcov_path else {
+        'branch': (0, 0), 'line': (0, 0), 'function': (0, 0)}
+    fields = {
+        'branchCoveragePercent': _coverage_percent(*counts['branch']),
+        'lineCoveragePercent': _coverage_percent(*counts['line']),
+        'functionCoveragePercent': _coverage_percent(*counts['function']),
+    }
+    if any(total > 0 for _hit, total in counts.values()):
+        fields['coverageStatus'] = (
+            'complete' if counts['branch'][1] > 0 else 'missing_branch_data')
+    fields.update(_coverage_count_fields(counts))
+    return fields
+
+
+def _custom_fields(plugin, shard, ctx, dart_block=None):
+    """customFields list: identity, library/plugin, PR link, shard counters.
+
+    Coverage and per-type case counts are ALSO surfaced here (not only in
+    the dartTestInfo block) so the stock frameworkboard panel — which renders
+    customFields but not the schema-1.1.0 type blocks — shows them without
+    any dashboard code change.
+    """
     custom_fields = [
         {'key': 'runnerModule', 'label': 'Test Runner', 'valueType': 'string',
          'value': MODULE,
          'description': 'SDK unit-test round collector (one record per '
-                        'ci/compile.sh test round)'},
+                        'plugin per day)'},
         {'key': 'sourceRunId', 'label': 'Source Run', 'valueType': 'string',
          'value': ctx['round_id'],
-         'description': 'Round identity derived from the round start (+08); '
-                        'session stable key of the OBS daily merge'},
+         'description': 'Round identity derived from the round start (+08)'},
         {'key': 'buildHost', 'label': 'Build Host', 'valueType': 'string',
          'value': platform.node(),
          'description': 'Host that executed the unit-test round'},
+        {'key': 'library', 'label': 'Source Library', 'valueType': 'string',
+         'value': LIBRARY,
+         'description': 'Source library this record family belongs to'},
+        {'key': 'plugin', 'label': 'Plugin', 'valueType': 'string',
+         'value': plugin,
+         'description': 'Plugin (shard label) this record measures'},
     ]
-    custom_fields.extend(_coverage_custom_fields(coverage))
     custom_fields.extend(_pr_fields(extract_pr_no()))
-    custom_fields.extend([
-        {'key': 'testShards', 'label': 'Test Shards', 'valueType': 'number',
-         'value': len(shards),
-         'description': 'Test shards reporting machine metrics this round'},
-        {'key': 'shardFailures', 'label': 'Failed Shards', 'valueType': 'number',
-         'value': len(shard_failures),
-         'description': 'Test shards with failed dart runs or failed cases'},
-        {'key': 'testSuites', 'label': 'Test Suites', 'valueType': 'number',
-         'value': totals['suites'],
-         'description': 'dart test suites (test files) executed'},
-        {'key': 'unfinishedCases', 'label': 'Unfinished Cases',
-         'valueType': 'number', 'value': totals['unfinished'],
-         'description': 'Started visible cases that never reported '
-                        'completion (crash smoke tests); hidden loading/'
-                        'lifecycle cases excluded; not counted in '
-                        'totalCases'},
-        {'key': 'shardSummary', 'label': 'Shard Summary', 'valueType': 'string',
-         'value': shard_summary(shards),
-         'description': 'Per-shard passed/total of non-hidden finished '
-                        'cases; (F) marks a shard whose run failed'},
-    ])
+    if shard is not None:
+        custom_fields.extend([
+            {'key': 'testSuites', 'label': 'Test Suites',
+             'valueType': 'number', 'value': shard['suites'],
+             'description': 'dart test suites (test files) executed for '
+                            'this plugin'},
+            {'key': 'unfinishedCases', 'label': 'Unfinished Cases',
+             'valueType': 'number', 'value': shard['unfinished'],
+             'description': 'Started visible cases that never reported '
+                            'completion (crash smoke tests); hidden loading/'
+                            'lifecycle cases excluded; not counted in '
+                            'totalCases'},
+        ])
+    if dart_block:
+        for key, label in (
+                ('branchCoveragePercent', 'Dart Branch Coverage %'),
+                ('lineCoveragePercent', 'Dart Line Coverage %'),
+                ('functionCoveragePercent', 'Dart Function Coverage %')):
+            value = dart_block.get(key)
+            if value is not None:
+                custom_fields.append({
+                    'key': 'dart' + key[0].upper() + key[1:],
+                    'label': label, 'valueType': 'number', 'value': value,
+                    'description': 'Per-plugin Dart coverage (shard lcov)'})
+        for key, label in (
+                ('totalCases', 'Dart Total Cases'),
+                ('passedCases', 'Dart Passed Cases'),
+                ('failedCases', 'Dart Failed Cases')):
+            custom_fields.append({
+                'key': 'dart' + key[0].upper() + key[1:],
+                'label': label, 'valueType': 'number',
+                'value': dart_block.get(key, 0),
+                'description': 'Per-plugin Dart unit-test case count'})
     return custom_fields
 
 
-def _round_remark(ctx, totals, shard_count):
-    """remark: provenance + round-specific notes."""
+def _plugin_remark(plugin, shard, ctx):
+    """remark: provenance + plugin-specific notes."""
     if ctx.get('compile_mode'):
-        return ('Packages compile round %s: sizeInfo measured from the '
-                'archived HAPs; Dart unit tests run in the test pipeline '
-                '(testInfo is notRun).' % ctx['round_id'])
+        return ('Packages compile round %s, plugin %s: sizeInfo measured '
+                'from the archived example-app HAP; Dart unit tests run in '
+                'the test pipeline (testInfo is notRun).'
+                % (ctx['round_id'], plugin))
     remark = (
-        'Packages unit-test round %s: aggregated from %d dart-test machine '
-        'reports across %d package shards by .ci/scripts/'
-        'collect_packages_unit_dashboard.py (one record per round). Hidden '
-        'suite-loading wrappers and hidden lifecycle cases are excluded '
-        'from case counts; cases skipped by test metadata count as '
-        'skippedCases.' % (ctx['round_id'], totals['files'], shard_count))
-    if ctx.get('no_metrics'):
-        remark += (' No dart test machine reports were found for this '
-                   'round (testInfo is notRun).')
-    if totals['parse_errors']:
+        'Packages unit-test round %s, plugin %s: aggregated from %d '
+        'dart-test machine reports by .ci/scripts/'
+        'collect_packages_unit_dashboard.py (one record per plugin per '
+        'day). Hidden suite-loading wrappers and hidden lifecycle cases '
+        'are excluded from case counts; cases skipped by test metadata '
+        'count as skippedCases.'
+        % (ctx['round_id'], plugin, shard['files'] if shard else 0))
+    if shard is None or shard['total'] == 0:
+        remark += (' No counted dart test cases for this plugin '
+                   '(testInfo is notRun).')
+    if shard and shard['parse_errors']:
         remark += ' (%d unparsable JSON lines skipped)' % (
-            totals['parse_errors'])
+            shard['parse_errors'])
+    if shard and shard['run_failed']:
+        remark += (' The dart test invocation did not complete successfully '
+                   '(run_failed); buildInfo.status stays success because this '
+                   'form compiles no HAP — the crash is a test-run outcome.')
     return remark
 
 
@@ -683,13 +849,9 @@ def _build_info_block(branch, commit, ctx, build_status, duration):
     }
 
 
-def _test_info_block(totals, shards, duration):
-    """testInfo: case totals + failedCaseDetails when present."""
-    passed = totals['passed']
-    failed = totals['failed']
-    skipped = totals['skipped']
+def _case_summary(passed, failed, skipped):
+    """Shared case-count identity: total, passRate, testStatus."""
     total = passed + failed + skipped
-    failed_details = _failed_case_details(shards)
     return {
         'totalCases': total,
         'passedCases': passed,
@@ -698,28 +860,55 @@ def _test_info_block(totals, shards, duration):
         'passRate': round(passed / total * 100, 2) if total else None,
         'testStatus': 'failed' if failed else (
             'passed' if total else 'notRun'),
-        'testProject': MODULE,
-        'testDurationSeconds': duration,
-        **({'failedCaseDetails': failed_details}
-           if failed_details else {}),
     }
 
 
-def _size_info_block(hap_bytes, source='haps'):
-    """sizeInfo matching the actual measurement source (haps or sdk)."""
-    if source == 'sdk':
-        breakdown = {'flutterSdk': round(hap_bytes / MB, 2)}
-        description = (
-            'Flutter SDK directory size on the test node (no HAP '
-            'artifacts there); mirrors flutter_flutter measuring engine '
-            'artifacts on the test node.')
-    else:
-        breakdown = {'pluginHaps': round(hap_bytes / MB, 2)}
-        description = (
-            'Device HAPs built by the compile stage and archived under '
-            '$WORK_DIR/Archive/out (*-unsigned.hap); the UT round runs on '
-            'the host VM, and the size metric is measured from these '
-            'archives.')
+def _dart_test_info_block(shard, duration, lcov_path):
+    """dartTestInfo (testTypeBlock) for one plugin's shard stats + lcov."""
+    block = _case_summary(shard['passed'], shard['failed'], shard['skipped'])
+    block['testDurationSeconds'] = duration
+    details = _failed_case_details(shard['failures'])
+    if details:
+        block['failedCaseDetails'] = details
+    block.update(_plugin_coverage_fields(lcov_path))
+    return block
+
+
+def _test_info_from_blocks(blocks, duration=None):
+    """Main testInfo: summary across the present test-type blocks.
+
+    totalCases/passed/failed/skipped are the sums over the blocks,
+    passRate is recomputed, testStatus follows failedCases; durations sum
+    (falling back to the given duration when no block carries one) and
+    failedCaseDetails concatenate. With no blocks at all the result is a
+    notRun summary (compile-mode records).
+    """
+    blocks = [b for b in blocks if isinstance(b, dict)]
+    passed = sum(b.get('passedCases', 0) for b in blocks)
+    failed = sum(b.get('failedCases', 0) for b in blocks)
+    skipped = sum(b.get('skippedCases', 0) for b in blocks)
+    info = _case_summary(passed, failed, skipped)
+    info['testProject'] = MODULE
+    durations = [b['testDurationSeconds'] for b in blocks
+                 if isinstance(b.get('testDurationSeconds'), int)]
+    if durations:
+        info['testDurationSeconds'] = sum(durations)
+    elif duration is not None:
+        info['testDurationSeconds'] = duration
+    details = [d for b in blocks for d in b.get('failedCaseDetails') or []]
+    if details:
+        info['failedCaseDetails'] = details
+    return info
+
+
+def _size_info_block(hap_bytes, plugin):
+    """sizeInfo for one plugin's archived example-app HAP."""
+    breakdown = {'exampleHap': round(hap_bytes / MB, 2)}
+    description = (
+        'Example-app HAP of plugin %s built by the compile stage and '
+        'archived as $WORK_DIR/Archive/out/%s%s; the UT round runs on the '
+        'host VM, and the size metric is measured from this archive.'
+        % (plugin, plugin, HAP_SUFFIX))
     return {
         'totalSizeMB': round(sum(breakdown.values()), 2),
         'unit': 'MB',
@@ -728,56 +917,85 @@ def _size_info_block(hap_bytes, source='haps'):
     }
 
 
-def build_record(shards, totals, ctx):
-    """One aggregate record for the round, or None if it cannot be valid."""
-    shard_failures = [a['label'] for a in shards.values()
-                      if a['run_failed'] or a['failed']]
-    hap_bytes, size_source = measure_hap_artifacts()
-    if not hap_bytes:
-        # Schema requires sizeInfo.totalSizeMB > 0; without archived HAPs
-        # there is no valid record -> explicit skip (non-fatal).
-        return None, ['skip: no archived HAPs under Archive/out, cannot '
-                      'build a valid sizeInfo']
-    branch, commit = git_identity()
-    coverage = load_coverage_run(ctx['log_dir'], ctx, commit)
-    duration = int(ctx['round_end'] - ctx['round_start'])
-    build_status = 'failed' if (shard_failures or (
-        ctx.get('no_metrics') and not ctx.get('compile_mode'))) \
-        else 'success'
-    record = {
-        'recordId': 'flutter-%s-%s-001' % (
-            branch, date_key_for(ctx['round_start'])),
-        'reportTime': now_iso(),
-        'basicInfo': {
+def _id_component(text):
+    """Sanitize one recordId component to [A-Za-z0-9._-] (no slashes)."""
+    return re.sub(r'[^A-Za-z0-9._-]', '-', text)
+
+
+def _plugin_duration(shard, round_duration):
+    """Per-plugin test duration from its metric files, else round window."""
+    if shard and shard.get('first_start') and shard.get('last_end'):
+        return max(0, int(shard['last_end'] - shard['first_start']))
+    return round_duration
+
+
+def build_plugin_records(shards, ctx, branch, commit,
+                         hap_sizes, lcov_map, plugins):
+    """One record per plugin: (records, notes).
+
+    Test mode: plugins are the shard labels; each record carries the
+    plugin's dartTestInfo (case counts + per-shard lcov coverage) and its
+    own example-HAP sizeInfo when archived. A shard with zero counted
+    cases still emits a record (testStatus=notRun), keeping the old
+    no-metrics semantics per plugin.
+
+    Compile mode: plugins come from the archived HAP names; records carry
+    only sizeInfo (testInfo=notRun, no dartTestInfo).
+
+    recordId = flutter-{branch}-{plugin}-{YYYYMMDD}-001 (components
+    sanitized to [A-Za-z0-9._-]); frameworkVersion = {branch}/{plugin}.
+    The main testInfo summarizes the type blocks this collector produces
+    (dartTestInfo only); the daily merge recomputes it across all types.
+    """
+    notes = []
+    records = []
+    round_duration = int(ctx['round_end'] - ctx['round_start'])
+    date_key = date_key_for(ctx['round_start'])
+    for plugin in plugins:
+        shard = shards.get(plugin)
+        duration = _plugin_duration(shard, round_duration)
+        dart_block = None
+        if shard is not None:
+            dart_block = _dart_test_info_block(
+                shard, duration, lcov_map.get(plugin))
+        blocks = [dart_block] if dart_block is not None else []
+        # buildInfo.status reflects package (HAP) compilation, never test
+        # outcomes. The sdk-unit form runs Dart tests on the host VM and
+        # compiles no HAP, so its build status is success; test crashes and
+        # case failures live in testStatus / dartTestInfo. HAP compilation
+        # success is carried by the compile form: a plugin whose HAP build
+        # fails has no archived HAP and therefore no compile record.
+        build_status = 'success'
+        hap_bytes = hap_sizes.get(plugin)
+        basic_info = {
             'frameworkType': 'flutter',
-            'frameworkVersion': branch,
+            'frameworkVersion': '%s/%s' % (branch, plugin),
             'targetPlatform': '%s (host)' % platform.system(),
             'buildMode': 'debug',
             'buildInfo': _build_info_block(
-                branch, commit, ctx, build_status, duration),
-            'testInfo': _test_info_block(totals, shards, duration),
-            'sizeInfo': _size_info_block(hap_bytes, size_source),
-        },
-        'extensionInfo': {
-            'links': {'sourceRepoUrl': SOURCE_REPO_URL},
-            'tags': ['HarmonyOS', 'sdk-unit'],
-            'customFields': _custom_fields(
-                shards, totals, ctx, shard_failures, coverage),
-            'remark': _round_remark(ctx, totals, len(shards)),
-        },
-    }
-    return record, []
-
-
-def shard_summary(shards):
-    """Render the per-shard pass/total summary line."""
-    parts = []
-    for shard in shards.values():
-        text = '%s %d/%d' % (shard['label'], shard['passed'], shard['total'])
-        if shard['run_failed'] or shard['failed']:
-            text += ' (F)'
-        parts.append(text)
-    return '; '.join(parts)
+                branch, commit, ctx, build_status, round_duration),
+            'testInfo': _test_info_from_blocks(blocks, round_duration),
+        }
+        if dart_block is not None:
+            basic_info['dartTestInfo'] = dart_block
+        if hap_bytes:
+            basic_info['sizeInfo'] = _size_info_block(hap_bytes, plugin)
+        else:
+            notes.append('info: plugin %s has no archived %s%s, sizeInfo '
+                         'omitted' % (plugin, plugin, HAP_SUFFIX))
+        records.append({
+            'recordId': 'flutter-%s-%s-%s-001' % (
+                _id_component(branch), _id_component(plugin), date_key),
+            'reportTime': now_iso(),
+            'basicInfo': basic_info,
+            'extensionInfo': {
+                'links': {'sourceRepoUrl': SOURCE_REPO_URL},
+                'tags': ['HarmonyOS', 'sdk-unit'],
+                'customFields': _custom_fields(plugin, shard, ctx, dart_block),
+                'remark': _plugin_remark(plugin, shard, ctx),
+            },
+        })
+    return records, notes
 
 
 def _schema_errors(record, schema):
@@ -793,7 +1011,7 @@ def _schema_errors(record, schema):
     # $refs resolve against the root schema.
     try:
         jsonschema.validate({
-            'schemaVersion': '1.0.0',
+            'schemaVersion': SCHEMA_VERSION,
             'generatedAt': record.get('reportTime') or now_iso(),
             'records': [record],
         }, schema, format_checker=jsonschema.FormatChecker())
@@ -803,51 +1021,95 @@ def _schema_errors(record, schema):
     return []
 
 
+def _parse_iso_tz(value):
+    """Parse an ISO 8601 string into an aware datetime, or None.
+
+    Any timezone offset is accepted (including a trailing Z); a naive,
+    empty or unparsable value returns None so callers can enforce the
+    schema's timezone requirement without mandating a specific +08 suffix.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + '+00:00' if value.endswith('Z') else value
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+        return None
+    return dt
+
+
 def _time_errors(record):
-    """R1/R5: +08 wall-clock build window, duration math, status enum."""
+    """R1/R5: timezone-aware build window, duration math, status enum.
+
+    Remote daily-file buildInfo may use any ISO 8601 offset (the schema
+    only requires a timezone, e.g. Z) and may omit the optional
+    durationText, so those are validated only when present. This
+    collector's own output always carries +08 times and a durationText,
+    so the relaxation does not weaken self-validation.
+    """
     rid = record.get('recordId', '')
     errors = []
     bi = record['basicInfo']['buildInfo']
-    st = bi.get('startTime') or ''
-    et = bi.get('endTime') or ''
-    if not (st.endswith('+08:00') and et.endswith('+08:00')):
-        errors.append('R1: %s build times must be +08 ISO strings' % rid)
-    elif int((datetime.fromisoformat(et) -
-              datetime.fromisoformat(st)).total_seconds()) != \
-            bi['durationSeconds']:
-        errors.append('R1: %s durationSeconds != endTime-startTime' % rid)
-    if bi.get('durationText') != duration_text(bi['durationSeconds']):
-        errors.append('R1: %s durationText inconsistent' % rid)
-    if bi.get('status') not in ('success', 'failed'):
+    status = bi.get('status')
+    if status == 'running':
+        if bi.get('endTime') is not None or bi.get('durationSeconds') is not None:
+            errors.append('R5: %s running must have null endTime/duration' % rid)
+        return errors
+    if status not in ('success', 'failed', 'canceled', 'timeout'):
         errors.append('R5: %s unexpected buildInfo.status' % rid)
+    st = _parse_iso_tz(bi.get('startTime'))
+    et = _parse_iso_tz(bi.get('endTime'))
+    if st is None or et is None:
+        errors.append('R1: %s build times must be timezone-aware ISO '
+                      'strings' % rid)
+    elif isinstance(bi.get('durationSeconds'), int) and \
+            int((et - st).total_seconds()) != bi['durationSeconds']:
+        errors.append('R1: %s durationSeconds != endTime-startTime' % rid)
+    ds = bi.get('durationSeconds')
+    dt = bi.get('durationText')
+    if dt is not None and isinstance(ds, int) and dt != duration_text(ds):
+        errors.append('R1: %s durationText inconsistent' % rid)
     return errors
 
 
 def _test_info_errors(record):
-    """R2/R3/R4/R7: case-count identities and status consistency."""
+    """R2/R3/R4/R7: case-count identities and status consistency.
+
+    passRate and failedCaseDetails are optional per the schema, so they
+    are validated only when present. The main testInfo's failedCaseDetails
+    is the concatenation of the type blocks' details, and a remote block
+    may legitimately omit its own details, so the main count may be a
+    subset of failedCases (it must never exceed it).
+    """
     rid = record.get('recordId', '')
     errors = []
     ti = record['basicInfo']['testInfo']
     if ti['totalCases'] != ti['passedCases'] + ti['failedCases'] + \
-            ti['skippedCases']:
+            ti.get('skippedCases', 0):
         errors.append('R2: %s totalCases != passed+failed+skipped' % rid)
     if ti['totalCases'] == 0:
-        if ti['passRate'] is not None:
+        if ti.get('passRate') is not None:
             errors.append('R3: %s passRate must be null when totalCases=0'
                           % rid)
         if ti['testStatus'] != 'notRun':
             errors.append('R4: %s testStatus must be notRun when '
                           'totalCases=0' % rid)
     else:
-        expected_rate = round(ti['passedCases'] / ti['totalCases'] * 100, 2)
-        if ti['passRate'] != expected_rate:
-            errors.append('R3: %s passRate calculation mismatch' % rid)
+        if ti.get('passRate') is not None:
+            expected_rate = round(ti['passedCases'] / ti['totalCases'] * 100, 2)
+            if ti['passRate'] != expected_rate:
+                errors.append('R3: %s passRate calculation mismatch' % rid)
         expected_status = 'failed' if ti['failedCases'] else 'passed'
         if ti['testStatus'] != expected_status:
             errors.append('R4: %s testStatus should be %s' % (
                 rid, expected_status))
-    if len(ti.get('failedCaseDetails') or []) != ti['failedCases']:
-        errors.append('R7: %s failedCaseDetails count != failedCases' % rid)
+    if 'failedCaseDetails' in ti:
+        details = ti['failedCaseDetails'] or []
+        if not isinstance(details, list) or len(details) > ti['failedCases']:
+            errors.append('R7: %s failedCaseDetails count exceeds failedCases'
+                          % rid)
     return errors
 
 
@@ -855,15 +1117,97 @@ def _size_and_field_errors(record):
     """R6/R7: size math and customFields key uniqueness."""
     rid = record.get('recordId', '')
     errors = []
-    si = record['basicInfo']['sizeInfo']
-    if si['totalSizeMB'] <= 0:
-        errors.append('R6: %s totalSizeMB must be > 0' % rid)
-    if abs(sum(si['breakdown'].values()) - si['totalSizeMB']) > 0.01:
-        errors.append('R6: %s breakdown sum != totalSizeMB' % rid)
+    si = record['basicInfo'].get('sizeInfo')
+    if si is not None:
+        # sizeInfo is optional per record (schema 1.1.0): a plugin without
+        # an archived example HAP simply omits it.
+        if si['totalSizeMB'] <= 0:
+            errors.append('R6: %s totalSizeMB must be > 0' % rid)
+        if abs(sum(si.get('breakdown', {}).values()) -
+               si['totalSizeMB']) > 0.01:
+            errors.append('R6: %s breakdown sum != totalSizeMB' % rid)
     keys = [cf['key'] for cf in
             record['extensionInfo'].get('customFields') or []]
     if len(keys) != len(set(keys)):
         errors.append('R7: %s customFields key duplicated' % rid)
+    return errors
+
+
+def _test_type_errors(record):
+    """R2/R3/R4/R7 per test-type block + R8 main-vs-blocks consistency."""
+    rid = record.get('recordId', '')
+    errors = []
+    basic = record['basicInfo']
+    blocks = []
+    for key in TEST_TYPE_BLOCKS:
+        block = basic.get(key)
+        if block is None:
+            continue
+        # Type blocks may come from remote daily-file records: a broken
+        # shape must fail validation, never raise and abort the merge.
+        if not isinstance(block, dict):
+            errors.append('R7: %s %s is not an object' % (rid, key))
+            continue
+        total = block.get('totalCases')
+        passed = block.get('passedCases')
+        failed = block.get('failedCases')
+        if not all(isinstance(v, int) and not isinstance(v, bool)
+                   for v in (total, passed, failed)):
+            errors.append('R2: %s %s missing/invalid case counts'
+                          % (rid, key))
+            continue
+        skipped = block.get('skippedCases', 0)
+        if not isinstance(skipped, int) or isinstance(skipped, bool):
+            errors.append('R2: %s %s invalid skippedCases' % (rid, key))
+            continue
+        blocks.append(block)
+        if total != passed + failed + skipped:
+            errors.append('R2: %s %s totalCases != passed+failed+skipped'
+                          % (rid, key))
+        if total == 0:
+            if block.get('passRate') is not None:
+                errors.append('R3: %s %s passRate must be null when '
+                              'totalCases=0' % (rid, key))
+            if block.get('testStatus') != 'notRun':
+                errors.append('R4: %s %s testStatus must be notRun when '
+                              'totalCases=0' % (rid, key))
+        else:
+            if block.get('passRate') is not None and \
+                    block['passRate'] != round(passed / total * 100, 2):
+                errors.append('R3: %s %s passRate calculation mismatch'
+                              % (rid, key))
+            expected = 'failed' if failed else 'passed'
+            if block.get('testStatus') != expected:
+                errors.append('R4: %s %s testStatus should be %s'
+                              % (rid, key, expected))
+        # failedCaseDetails is optional per the schema: a remote block may
+        # omit it, so the count identity is enforced only when present.
+        if 'failedCaseDetails' in block:
+            details = block['failedCaseDetails'] or []
+            if not isinstance(details, list) or len(details) != failed:
+                errors.append('R7: %s %s failedCaseDetails count != '
+                              'failedCases' % (rid, key))
+        for field in ('branchCoveragePercent', 'lineCoveragePercent',
+                      'functionCoveragePercent'):
+            value = block.get(field)
+            if value is not None and (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not (0 <= value <= 100)):
+                errors.append('R6: %s %s %s out of 0~100 range'
+                              % (rid, key, field))
+    if blocks:
+        # R8: the main testInfo must summarize all present type blocks
+        # (the daily merge recomputes it; collectors emit their own part).
+        ti = basic['testInfo']
+        for field in ('totalCases', 'passedCases', 'failedCases'):
+            if ti[field] != sum(b[field] for b in blocks):
+                errors.append('R8: %s testInfo.%s != sum of test-type blocks'
+                              % (rid, field))
+        if ti.get('skippedCases', 0) != sum(
+                b.get('skippedCases', 0) for b in blocks):
+            errors.append('R8: %s testInfo.skippedCases != sum of '
+                          'test-type blocks' % rid)
     return errors
 
 
@@ -875,6 +1219,7 @@ def validate_record(record, schema):
         errors.append('R7: recordId malformed: %r' % rid)
     errors.extend(_time_errors(record))
     errors.extend(_test_info_errors(record))
+    errors.extend(_test_type_errors(record))
     errors.extend(_size_and_field_errors(record))
     return errors
 
@@ -912,8 +1257,9 @@ def print_notes(notes):
 def build_parser():
     """Build the argparse parser for the collector."""
     parser = argparse.ArgumentParser(
-        description='Collect one framework-data record per SDK unit-test '
-                    'round (see module docstring for the data flow).')
+        description='Collect one framework-data record per plugin per day '
+                    'from an SDK unit-test round (see module docstring for '
+                    'the data flow).')
     parser.add_argument('--log-dir', default=None,
                         help='unit_tests_logs dir (default: '
                              '$WORK_DIR/Archive/out/unit_tests_logs)')
@@ -934,8 +1280,8 @@ def build_parser():
                              'dashboard/uploaded/)')
     parser.add_argument('--compile', action='store_true',
                         help='compile-pipeline mode: emit one sizeInfo-only '
-                             'record (testInfo=notRun) from the archived '
-                             'HAPs, without test metrics')
+                             'record per archived plugin HAP '
+                             '(testInfo=notRun), without test metrics')
     parser.add_argument('--dry-run', action='store_true',
                         help='validate only, write/upload nothing')
     return parser
@@ -991,25 +1337,30 @@ def load_schema(args, notes):
         return None
 
 
-def emit_dataset(log_dir, ctx, record, shards, totals, args, notes):
-    """Print the round summary and write the dataset files."""
+def emit_dataset(log_dir, ctx, records, args, notes):
+    """Print the per-plugin summaries and write the dataset files."""
     dataset = {
-        'schemaVersion': '1.0.0',
+        'schemaVersion': SCHEMA_VERSION,
         'generatedAt': now_iso(),
         'dataSource': (
             'flutter_packages unit-test round (.ci/scripts/'
-            'collect_packages_unit_dashboard.py): one aggregate record per '
-            '.ci/compile.sh test round, assembled from dart test machine reports'),
-        'records': [record],
+            'collect_packages_unit_dashboard.py): one record per plugin per '
+            'day, assembled from dart test machine reports, per-shard lcov '
+            'and archived example HAPs'),
+        'records': records,
     }
     print_notes(notes)
-    print('record: %s cases=%d passed=%d failed=%d skipped=%d shards=%d '
-          'suites=%d' % (record['recordId'],
-                         record['basicInfo']['testInfo']['totalCases'],
-                         record['basicInfo']['testInfo']['passedCases'],
-                         record['basicInfo']['testInfo']['failedCases'],
-                         record['basicInfo']['testInfo']['skippedCases'],
-                         len(shards), totals['suites']))
+    print('records: %d plugin(s)' % len(records))
+    for record in records:
+        ti = record['basicInfo']['testInfo']
+        size_mb = (record['basicInfo'].get('sizeInfo') or {}).get(
+            'totalSizeMB')
+        print('record: %s cases=%d passed=%d failed=%d skipped=%d '
+              'status=%s sizeMB=%s' % (
+                  record['recordId'], ti['totalCases'], ti['passedCases'],
+                  ti['failedCases'], ti.get('skippedCases', 0),
+                  ti['testStatus'],
+                  '-' if size_mb is None else size_mb))
     if args.dry_run:
         print('dry-run: dataset validated, nothing written')
         return 0
@@ -1035,27 +1386,34 @@ def emit_dataset(log_dir, ctx, record, shards, totals, args, notes):
     return 0
 
 
-def _validate_and_emit(log_dir, ctx, record, shards, totals, args, notes):
-    """Schema + business-rule validation, then print/write. Exit code."""
+def _validate_and_emit(log_dir, ctx, records, args, notes):
+    """Schema + business-rule validation of every record, then print/write.
+
+    Any invalid record fails the whole batch (zero write), keeping the
+    dataset all-or-nothing. Exit code.
+    """
     schema = load_schema(args, notes)
-    findings = validate_record(record, schema)
-    errors = [e for e in findings if not e.startswith('warn')]
-    notes.extend(e for e in findings if e.startswith('warn'))
+    errors = []
+    for record in records:
+        findings = validate_record(record, schema)
+        errors.extend(e for e in findings if not e.startswith('warn'))
+        notes.extend(e for e in findings if e.startswith('warn'))
     if errors:
         notes.extend(errors)
         notes.append('VALIDATION FAILED - zero write')
         print_notes(notes)
         return 1
-    return emit_dataset(log_dir, ctx, record, shards, totals, args, notes)
+    return emit_dataset(log_dir, ctx, records, args, notes)
 
 
 def run_compile_collect(log_dir, args, notes):
-    """Compile-pipeline flow: one sizeInfo-only record (testInfo notRun).
+    """Compile-pipeline flow: one sizeInfo-only record per archived HAP.
 
     The compile node builds HAPs but runs no Dart tests, so the round
-    window defaults to now and the record carries only the archived-HAP
-    sizeInfo; buildInfo.status is success because this step only runs
-    after the required HAP build step passed.
+    window defaults to now and each plugin record carries only its own
+    example-HAP sizeInfo (testInfo=notRun, no dartTestInfo); plugins are
+    the archived HAP name prefixes. buildInfo.status is success because
+    this step only runs after the required HAP build step passed.
     """
     now = int(time.time())
     round_start = int(args.round_start) if args.round_start is not None \
@@ -1063,12 +1421,13 @@ def run_compile_collect(log_dir, args, notes):
     round_end = int(args.round_end) if args.round_end is not None else now
     if round_end < round_start:
         round_end = round_start
+    hap_sizes = measure_hap_artifacts()
+    if not hap_sizes:
+        notes.append('skip: no archived HAPs under Archive/out, no '
+                     'per-plugin compile records to build')
+        print_notes(notes)
+        return 1
     shards = OrderedDict()
-    totals = {
-        'files': 0, 'suites': 0, 'started': 0, 'passed': 0, 'failed': 0,
-        'skipped': 0, 'finished': 0, 'unfinished': 0,
-        'first_start': None, 'last_end': None, 'parse_errors': 0,
-    }
     ctx = {
         'log_dir': log_dir,
         'round_start': round_start,
@@ -1078,17 +1437,15 @@ def run_compile_collect(log_dir, args, notes):
         'compile_mode': True,
         'build_command': 'bash third_party/flutter_packages/.ci/compile.sh',
     }
-    record, build_notes = build_record(shards, totals, ctx)
+    branch, commit = git_identity()
+    records, build_notes = build_plugin_records(
+        shards, ctx, branch, commit, hap_sizes, {}, sorted(hap_sizes))
     notes.extend(build_notes)
-    if record is None:
-        print_notes(notes)
-        return 1
-    return _validate_and_emit(log_dir, ctx, record, shards, totals,
-                              args, notes)
+    return _validate_and_emit(log_dir, ctx, records, args, notes)
 
 
 def run_collect(log_dir, args, notes):
-    """Collect-mode flow: aggregate one round into a dashboard record."""
+    """Collect-mode flow: one dashboard record per plugin of the round."""
     if args.compile:
         return run_compile_collect(log_dir, args, notes)
     round_start_arg = args.round_start
@@ -1117,7 +1474,7 @@ def run_collect(log_dir, args, notes):
     if round_end < round_start:
         round_end = round_start
 
-    shards, totals = collect_round(files)
+    shards, _totals = collect_round(files)
     no_metrics = not files
     if no_metrics and not window_given:
         # An empty scan cannot even define a round (handled above);
@@ -1136,13 +1493,22 @@ def run_collect(log_dir, args, notes):
         'no_metrics': no_metrics,
     }
 
-    record, build_notes = build_record(shards, totals, ctx)
-    notes.extend(build_notes)
-    if record is None:
+    plugins = list(shards.keys())
+    if not plugins:
+        # No shard reported any metrics: there is no plugin to emit a
+        # record for (the notRun semantics apply per plugin, and a shard
+        # with zero counted cases still emits its own notRun record).
         print_notes(notes)
-        return 1
-    return _validate_and_emit(log_dir, ctx, record, shards, totals,
-                              args, notes)
+        print('skip: no plugin shards with metric files, no per-plugin '
+              'records to build')
+        return 0
+    branch, commit = git_identity()
+    hap_sizes = measure_hap_artifacts()
+    lcov_map = scan_plugin_lcov_files(FLUTTER_ROOT, round_start)
+    records, build_notes = build_plugin_records(
+        shards, ctx, branch, commit, hap_sizes, lcov_map, plugins)
+    notes.extend(build_notes)
+    return _validate_and_emit(log_dir, ctx, records, args, notes)
 
 
 def main(argv=None):
@@ -1319,80 +1685,164 @@ def probe_write_read(exe, temp_dir, notes):
     return True
 
 
-def record_custom(rec, key):
-    """Return the value of a customField key, or None.
+def _next_day_seq(existing_records, notes=None):
+    """Next day-global sequence number for fallback recordIds.
 
-    Every layer is shape-checked: a malformed remote record (list/str
-    extensionInfo, non-dict customFields entries) must degrade to None,
-    never raise and abort the whole daily merge.
-    """
-    if not isinstance(rec, dict):
-        return None
-    ext = rec.get('extensionInfo')
-    if not isinstance(ext, dict):
-        return None
-    fields = ext.get('customFields')
-    if not isinstance(fields, list):
-        return None
-    for cf in fields:
-        if isinstance(cf, dict) and cf.get('key') == key:
-            return cf.get('value')
-    return None
-
-
-def session_record_key(rec):
-    """Session stable key; retries and re-merges reuse the same slot."""
-    return (record_custom(rec, 'sourceRunId'),
-            record_custom(rec, 'runnerModule'),
-            record_custom(rec, 'buildHost'))
-
-
-def _day_slots(existing_records, date_key, notes=None):
-    """(next_seq, replace_idx): next day-global sequence + session slots.
-
-    Malformed pre-existing records (non-string recordId, broken shapes)
-    are skipped with a WARN instead of aborting the whole daily merge.
+    Per-plugin records carry the fixed sequence 001; the counter only
+    serves incoming records without a usable recordId. Malformed
+    pre-existing records (non-string recordId, broken shapes) are skipped
+    with a WARN instead of aborting the whole daily merge.
     """
     seqs = []
-    replace_idx = {}
     for idx, rec in enumerate(existing_records):
         if not isinstance(rec, dict):
             continue
         try:
             m = RECID_SEQ_RE.search(rec.get('recordId') or '')
-            if not m:
-                continue
-            seqs.append(int(m.group(2)))
-            if m.group(1) == date_key:
-                key = session_record_key(rec)
-                if key[0] is not None and key[1] is not None:
-                    replace_idx.setdefault(key, idx)
+            if m:
+                seqs.append(int(m.group(2)))
         except (TypeError, ValueError, AttributeError) as exc:
             if notes is not None:
                 notes.append('WARN: skipping malformed daily record at '
                              'index %d (%s)' % (idx, exc))
-    next_seq = max(seqs) + 1 if seqs else 1
-    return next_seq, replace_idx
+    return max(seqs) + 1 if seqs else 1
 
 
-def _merge_session_records(existing_records, session_records, date_key,
-                           next_seq, replace_idx):
-    """Merge records in place: same-session records replace, others append."""
+def _record_id_index(existing_records):
+    """recordId -> index map of the well-formed existing records."""
+    index = {}
+    for idx, rec in enumerate(existing_records):
+        if isinstance(rec, dict) and isinstance(rec.get('recordId'), str):
+            index.setdefault(rec['recordId'], idx)
+    return index
+
+
+def _iso_newer(candidate, current):
+    """True when the candidate ISO timestamp should win over current.
+
+    Ties go to the candidate (a re-merge of the same round stays
+    idempotent); an unparsable current never blocks a parsable candidate.
+    """
+    if not candidate:
+        return False
+    if not current:
+        return True
+    try:
+        return datetime.fromisoformat(candidate) >= \
+            datetime.fromisoformat(current)
+    except (TypeError, ValueError):
+        return True
+
+
+def _merge_custom_fields(old_fields, new_fields):
+    """customFields merged by key: new entries overwrite same-key old ones.
+
+    Old-only keys survive (complementary collectors), order is stable:
+    old order first, then new-only keys. Non-dict entries are skipped.
+    """
+    merged = []
+    positions = {}
+    for cf in old_fields if isinstance(old_fields, list) else []:
+        if isinstance(cf, dict) and cf.get('key') and \
+                cf['key'] not in positions:
+            positions[cf['key']] = len(merged)
+            merged.append(copy.deepcopy(cf))
+    for cf in new_fields if isinstance(new_fields, list) else []:
+        if not isinstance(cf, dict) or not cf.get('key'):
+            continue
+        if cf['key'] in positions:
+            merged[positions[cf['key']]] = copy.deepcopy(cf)
+        else:
+            positions[cf['key']] = len(merged)
+            merged.append(copy.deepcopy(cf))
+    return merged
+
+
+def merge_record_fields(old, new):
+    """Field-level merge of two records sharing one recordId (pure).
+
+    - Each present test-type block (dartTestInfo/arktsTestInfo/
+      integrationTestInfo) and sizeInfo of the incoming record overwrites
+      its own slot as a whole; slots the incoming record lacks keep the
+      existing value (complementary merge across collectors).
+    - The main testInfo is recomputed from ALL type blocks present after
+      the merge (sums, passRate, testStatus by failedCases, summed
+      durations, concatenated failedCaseDetails).
+    - buildInfo and reportTime take the latest (by startTime/reportTime).
+    - customFields merge by key; links/tags/remark take the incoming ones.
+    """
+    merged = copy.deepcopy(old)
+    new_basic = new.get('basicInfo')
+    new_basic = new_basic if isinstance(new_basic, dict) else {}
+    basic = merged.get('basicInfo')
+    if not isinstance(basic, dict):
+        basic = {}
+        merged['basicInfo'] = basic
+    for key in ('frameworkType', 'frameworkVersion', 'targetPlatform',
+                'buildMode'):
+        if key in new_basic:
+            basic[key] = copy.deepcopy(new_basic[key])
+    for key in TEST_TYPE_BLOCKS + ('sizeInfo',):
+        if key in new_basic:
+            basic[key] = copy.deepcopy(new_basic[key])
+    blocks = [basic[key] for key in TEST_TYPE_BLOCKS
+              if isinstance(basic.get(key), dict)]
+    old_ti = basic.get('testInfo')
+    fallback_duration = old_ti.get('testDurationSeconds') \
+        if isinstance(old_ti, dict) else None
+    if blocks:
+        basic['testInfo'] = _test_info_from_blocks(blocks, fallback_duration)
+    elif isinstance(new_basic.get('testInfo'), dict):
+        basic['testInfo'] = copy.deepcopy(new_basic['testInfo'])
+    old_bi = basic.get('buildInfo')
+    new_bi = new_basic.get('buildInfo')
+    if isinstance(new_bi, dict) and _iso_newer(
+            new_bi.get('startTime'),
+            old_bi.get('startTime') if isinstance(old_bi, dict) else None):
+        basic['buildInfo'] = copy.deepcopy(new_bi)
+    if _iso_newer(new.get('reportTime'), merged.get('reportTime')):
+        merged['reportTime'] = new['reportTime']
+    old_ext = merged.get('extensionInfo')
+    old_ext = old_ext if isinstance(old_ext, dict) else {}
+    new_ext = new.get('extensionInfo')
+    new_ext = new_ext if isinstance(new_ext, dict) else {}
+    ext = dict(old_ext)
+    for key in ('links', 'tags', 'remark'):
+        if key in new_ext:
+            ext[key] = copy.deepcopy(new_ext[key])
+    ext['customFields'] = _merge_custom_fields(
+        old_ext.get('customFields'), new_ext.get('customFields'))
+    combined = _combined_unit_coverage_fields(basic)
+    if combined:
+        combined_keys = {cf['key'] for cf in combined}
+        ext['customFields'] = [cf for cf in ext['customFields']
+                               if cf.get('key') not in combined_keys] + combined
+    merged['extensionInfo'] = ext
+    return merged
+
+
+def _merge_by_record_id(existing_records, session_records, date_key,
+                        next_seq):
+    """Merge in place: same-recordId records field-merge, others append."""
     merged_records = list(existing_records)
+    id_index = _record_id_index(merged_records)
     my_final = []
     for rec in session_records:
-        final = dict(rec)
-        idx = replace_idx.get(session_record_key(final))
+        rid = rec.get('recordId') or ''
+        idx = id_index.get(rid) if rid else None
         if idx is not None:
-            final['recordId'] = merged_records[idx].get('recordId')
+            final = merge_record_fields(merged_records[idx], rec)
             merged_records[idx] = final
         else:
-            rid = final.get('recordId') or ''
-            head = rid.rsplit('-', 1)[0] if rid else \
-                '%s-unknown-%s' % ((final.get('basicInfo') or {}).get(
+            final = copy.deepcopy(rec)
+            if not rid:
+                # No usable recordId: fall back to the day-global sequence
+                # (per-plugin records always carry a fixed-001 recordId).
+                head = '%s-unknown-%s' % ((final.get('basicInfo') or {}).get(
                     'frameworkType', 'flutter'), date_key)
-            final['recordId'] = '%s-%03d' % (head, next_seq)
-            next_seq += 1
+                final['recordId'] = '%s-%03d' % (head, next_seq)
+                next_seq += 1
+            id_index[final['recordId']] = len(merged_records)
             merged_records.append(final)
         my_final.append(final)
     return merged_records, my_final
@@ -1401,13 +1851,15 @@ def _merge_session_records(existing_records, session_records, date_key,
 def merge_daily_dataset(existing_doc, session_records, date_key, now):
     """Merge records into the day file; zero write on validation failure.
 
-    Existing records are preserved as-is; a record whose session key is
-    already present on the same date replaces it in place (idempotent),
-    others are appended with the next day-global sequence number.
+    Field-level merge keyed by recordId: an incoming record whose
+    recordId already exists merges its test-type blocks / sizeInfo /
+    customFields into the existing record (recomputing the main testInfo
+    summary), keeping unrelated records untouched; new recordIds are
+    appended. Re-merging the same session is idempotent.
     """
     notes = []
     if existing_doc is None:
-        existing_doc = {'schemaVersion': '1.0.0', 'records': []}
+        existing_doc = {'schemaVersion': SCHEMA_VERSION, 'records': []}
     if not isinstance(existing_doc, dict):
         notes.append('WARN: daily file of %s is not a JSON object, zero '
                      'write to keep it' % date_key)
@@ -1417,38 +1869,66 @@ def merge_daily_dataset(existing_doc, session_records, date_key, now):
         notes.append('WARN: daily file of %s has non-list records, zero '
                      'write to keep it' % date_key)
         return None, None, notes
-    next_seq, replace_idx = _day_slots(existing_records, date_key, notes)
-    merged_records, my_final = _merge_session_records(
-        existing_records, session_records, date_key, next_seq, replace_idx)
-
+    next_seq = _next_day_seq(existing_records, notes)
+    # A remote record's broken shape can surface either in the merge itself
+    # (type-block count sums, customFields key hashing) or in re-validation
+    # (e.g. a sizeInfo whose breakdown is not an object). Both must fail
+    # closed with zero write instead of raising: an exception here would
+    # abort the whole archive run for every remaining date, not just this
+    # one (see _archive_dashboard_dir's sum generator).
+    try:
+        merged_records, my_final = _merge_by_record_id(
+            existing_records, session_records, date_key, next_seq)
+    except (KeyError, TypeError, AttributeError) as exc:
+        notes.append('malformed record: %r' % exc)
+        notes.append('WARN: daily merge hit a malformed remote record, '
+                     'zero write')
+        return None, None, notes
     errors = []
     for rec in my_final:
-        errors.extend(e for e in validate_record(rec, None)
-                      if not e.startswith('warn'))
+        try:
+            errors.extend(e for e in validate_record(rec, None)
+                          if not e.startswith('warn'))
+        except (KeyError, TypeError, AttributeError) as exc:
+            errors.append('malformed record: %r' % exc)
     if errors:
         notes.extend(errors)
         notes.append('WARN: session records failed re-validation, zero '
                      'write')
         return None, None, notes
-    all_ids = [rec.get('recordId') for rec in merged_records
-               if isinstance(rec, dict)]
+    # Only well-formed string recordIds take part in the duplicate check
+    # (same filter as _record_id_index): a pre-existing remote record may
+    # carry an unhashable recordId (list / dict), which must not raise here
+    # and abort the archive run for every remaining date.
+    all_ids = [rec['recordId'] for rec in merged_records
+               if isinstance(rec, dict)
+               and isinstance(rec.get('recordId'), str)]
     if len(set(all_ids)) != len(all_ids):
         notes.append('WARN: duplicate recordIds in the merged daily file '
                      '(pre-existing records kept as-is)')
 
     merged_doc = dict(existing_doc)
-    merged_doc['schemaVersion'] = existing_doc.get('schemaVersion') \
-        or '1.0.0'
+    # The merged file always conforms to the current schema: per-plugin
+    # records may carry the optional sizeInfo / test-type blocks introduced
+    # in 1.1.0, so keeping an older existing schemaVersion (e.g. 1.0.0)
+    # would make the merged doc fail 1.1.0 validation downstream.
+    merged_doc['schemaVersion'] = SCHEMA_VERSION
     merged_doc['generatedAt'] = now.isoformat()
     merged_doc['dataSource'] = ('flutter_packages unit-test daily merge '
-                                '(one record per round, session-key '
-                                'idempotent)')
+                                '(one record per plugin per day, '
+                                'recordId field-level idempotent)')
     merged_doc['records'] = merged_records
     return merged_doc, my_final, notes
 
 
 def download_daily_doc(exe, daily_key, local_path):
-    """(status, doc, detail): ok / missing (fresh day) / error."""
+    """(status, doc, detail): ok / missing (fresh day) / corrupt / error.
+
+    'corrupt' means the download itself succeeded (rc=0) but the content is
+    not parsable JSON: the object demonstrably exists, so callers must never
+    treat it as a fresh day and overwrite it. 'error' stays reserved for
+    transport-level failures whose cause is ambiguous (missing vs broken).
+    """
     if local_path.exists():
         local_path.unlink()
     rc, out = archive_download(exe, daily_key, local_path)
@@ -1458,22 +1938,74 @@ def download_daily_doc(exe, daily_key, local_path):
             return 'ok', json.loads(
                 local_path.read_text(encoding='utf-8')), detail
         except (OSError, ValueError) as exc:
-            return 'error', None, '%s (unparsable: %s)' % (detail, exc)
+            return 'corrupt', None, '%s (unparsable: %s)' % (detail, exc)
     if archive_missing(rc, out):
         return 'missing', None, detail
     return 'error', None, detail
 
 
-def verify_daily_doc(exe, daily_key, local_path, my_final):
-    """Re-download the day file and check my final recordIds are in place."""
+def verify_daily_doc(exe, daily_key, local_path, my_final, session_records):
+    """Re-download the day file and check this run's contributed slots survived.
+
+    Per-plugin records share a fixed recordId, so a concurrent writer can
+    keep our recordId yet drop the blocks we just merged; recordId presence
+    alone cannot detect that. For every final record we therefore compare
+    the slots THIS collector contributed (the dartTestInfo / arktsTestInfo /
+    integrationTestInfo / sizeInfo present in the session records) against
+    the read-back record by deep equality. Slots we did not contribute may
+    be legitimately updated by concurrent collectors and are ignored. Any
+    missing record or mismatched contributed slot returns False; the caller
+    retries, and the recordId field-level merge is idempotent so a retry is
+    always safe.
+    """
     status, doc, _detail = download_daily_doc(exe, daily_key, local_path)
     if status != 'ok' or not isinstance(doc, dict):
         return False
-    got_ids = set()
-    for rec in doc.get('records') or []:
-        if isinstance(rec, dict):
-            got_ids.add(rec.get('recordId'))
-    return all(rec.get('recordId') in got_ids for rec in my_final)
+    # The read-back is remote input: a non-list records slot fails the
+    # verify (the caller retries), and entries with a non-string recordId
+    # are skipped instead of raising -- an unhashable key here would abort
+    # the archive run for every remaining date.
+    readback_records = doc.get('records')
+    if not isinstance(readback_records, list):
+        return False
+    got = {}
+    for rec in readback_records:
+        if isinstance(rec, dict) and isinstance(rec.get('recordId'), str) \
+                and rec['recordId']:
+            got[rec['recordId']] = rec
+    # Slots contributed per recordId by this run's session records.
+    contributed = {}
+    for rec in session_records:
+        rid = rec.get('recordId')
+        basic = rec.get('basicInfo')
+        if not rid or not isinstance(basic, dict):
+            continue
+        slots = contributed.setdefault(rid, set())
+        for key in TEST_TYPE_BLOCKS + ('sizeInfo',):
+            if key in basic:
+                slots.add(key)
+    # When several session records share a recordId, my_final also holds the
+    # intermediate merge results; only the LAST entry per recordId is the
+    # final merged record. Verify only those — an intermediate entry lacks
+    # the slots a later session record contributes, which would otherwise
+    # produce a false negative and strand the round files in pending forever.
+    final_by_id = {}
+    for rec in my_final:
+        rid = rec.get('recordId')
+        if rid:
+            final_by_id[rid] = rec
+    for rid, rec in final_by_id.items():
+        readback = got.get(rid)
+        if not isinstance(readback, dict):
+            return False
+        my_basic = rec.get('basicInfo')
+        rb_basic = readback.get('basicInfo')
+        if not isinstance(my_basic, dict) or not isinstance(rb_basic, dict):
+            return False
+        for key in contributed.get(rid, ()):
+            if key not in rb_basic or rb_basic[key] != my_basic.get(key):
+                return False
+    return True
 
 
 def move_round_file(path, subdir):
@@ -1543,6 +2075,15 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
     daily_key = ARCHIVE_DAILY_KEY % date_key
     status, existing_doc, detail = download_daily_doc(
         exe, daily_key, temp_dir / ('daily-%s.json' % date_key))
+    if status == 'corrupt':
+        # rc=0 proves the object exists: bootstrapping a fresh day here
+        # would overwrite it and destroy other writers' (possibly
+        # recoverable) records. Corruption is deterministic, so fail closed
+        # immediately instead of retrying; the round files stay pending.
+        notes.append('WARN: daily file of %s downloaded but unparsable '
+                     '(%s); the object exists, never treated as a fresh '
+                     'day - keep pending, zero write' % (date_key, detail))
+        return 'fail'
     if status == 'error':
         # Ambiguous CLI failure (see archive_missing). The probe round-trip
         # on our own key distinguishes a fresh day (object missing) from
@@ -1571,9 +2112,9 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
                          'keep pending [%s]' % (date_key, attempt, detail))
             time.sleep(1.0 + random.random())
             return 'retry'
+    session_records = [rec for _path, recs in items for rec in recs]
     merged_doc, my_final, merge_notes = merge_daily_dataset(
-        existing_doc, [rec for _path, recs in items for rec in recs],
-        date_key, datetime.now(TZ))
+        existing_doc, session_records, date_key, datetime.now(TZ))
     notes.extend(merge_notes)
     if merged_doc is None:
         return 'fail'  # zero write, files stay pending
@@ -1589,7 +2130,8 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
         time.sleep(1.0 + random.random())
         return 'retry'
     verify_path = temp_dir / ('verify-%s.json' % date_key)
-    if not verify_daily_doc(exe, daily_key, verify_path, my_final):
+    if not verify_daily_doc(exe, daily_key, verify_path, my_final,
+                            session_records):
         notes.append('WARN: post-upload verify failed (attempt %d, %s), '
                      'concurrent overwrite suspected' % (attempt, date_key))
         time.sleep(1.0 + random.random() * 2.0)
@@ -1598,11 +2140,12 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
     # overwrites the day file right after our verify; moving the round
     # files out of the pending queue then would silently lose this round.
     # Confirm once more after a short delay and only move when BOTH
-    # read-backs contain our final recordIds (the merge is idempotent, so
-    # a retry after a failed re-confirm is always safe).
+    # read-backs still carry our contributed slots (the merge is
+    # idempotent, so a retry after a failed re-confirm is always safe).
     time.sleep(1.0 + random.random())
     confirm_path = temp_dir / ('confirm-%s.json' % date_key)
-    if not verify_daily_doc(exe, daily_key, confirm_path, my_final):
+    if not verify_daily_doc(exe, daily_key, confirm_path, my_final,
+                            session_records):
         notes.append('WARN: post-upload re-confirm failed (attempt %d, %s), '
                      'concurrent overwrite suspected, keep pending'
                      % (attempt, date_key))
@@ -1625,8 +2168,8 @@ def archive_one_date(exe, date_key, items, temp_dir, notes):
     and silently drop its daily merges. Instead every attempt re-reads the
     day file and the upload is verified by two delayed read-backs before
     the pending files move to uploaded/: a race costs at most a retry, and
-    the session-key merge is idempotent, so concurrent writers converge to
-    one record per session.
+    the recordId field-level merge is idempotent, so concurrent writers
+    converge to one record per plugin per day.
     """
     notes.append('archive: %d file(s) of %s -> %s'
                  % (len(items), date_key, ARCHIVE_DAILY_KEY % date_key))

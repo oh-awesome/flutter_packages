@@ -9,7 +9,7 @@
     "schemaVersion": {
       "type": "string",
       "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
-      "description": "数据格式版本号（语义化版本）。当前为 1.0.0。"
+      "description": "数据格式版本号（语义化版本）。当前为 1.1.0。"
     },
     "generatedAt": {
       "type": "string",
@@ -56,7 +56,7 @@
     "basicInfo": {
       "title": "基本信息",
       "type": "object",
-      "required": ["frameworkType", "frameworkVersion", "buildInfo", "testInfo", "sizeInfo"],
+      "required": ["frameworkType", "frameworkVersion", "buildInfo", "testInfo"],
       "properties": {
         "frameworkType": {
           "enum": ["kmp", "flutter"],
@@ -65,7 +65,7 @@
         "frameworkVersion": {
           "type": "string",
           "minLength": 1,
-          "description": "框架版本号，如 3.24.5、0.76.5、2.0.21。"
+          "description": "框架版本号，如 3.24.5、0.76.5、2.0.21。插件级记录可用 {分支}/{插件名}（如 oh-3.44.9-dev/camera_ohos）使每个插件成为看板一个独立版本行。"
         },
         "targetPlatform": {
           "type": "string",
@@ -77,7 +77,19 @@
         },
         "buildInfo": { "$ref": "#/$defs/buildInfo" },
         "testInfo": { "$ref": "#/$defs/testInfo" },
-        "sizeInfo": { "$ref": "#/$defs/sizeInfo" }
+        "sizeInfo": { "$ref": "#/$defs/sizeInfo" },
+        "dartTestInfo": {
+          "$ref": "#/$defs/testTypeBlock",
+          "description": "Dart 单测（sdk-unit，host VM）分类型明细（可选，1.1.0）。由 sdk-unit 采集器填写；与 arktsTestInfo/integrationTestInfo 按 recordId 字段级合并。含分支/行/函数覆盖率。"
+        },
+        "arktsTestInfo": {
+          "$ref": "#/$defs/testTypeBlock",
+          "description": "ArkTS ohosTest 单测（设备机）分类型明细（可选，1.1.0）。由 arkts_ut 采集器填写。含分支/行/函数覆盖率（coverageReport.json 口径）。"
+        },
+        "integrationTestInfo": {
+          "$ref": "#/$defs/testTypeBlock",
+          "description": "集成测试（drive-examples，设备机）分类型明细（可选，1.1.0）。由 integration 采集器填写。一般无覆盖率。"
+        }
       }
     },
     "buildInfo": {
@@ -179,6 +191,30 @@
         "failedCaseDetails": {
           "type": "array",
           "description": "未通过用例明细（可选，建议失败时提供，供看板下钻展示）。",
+          "items": { "$ref": "#/$defs/failedCaseDetail" }
+        }
+      }
+    },
+    "testTypeBlock": {
+      "title": "分类型测试明细",
+      "description": "单一测试类型（Dart 单测 / ArkTS ohosTest / 集成）的用例与覆盖率明细（1.1.0）。各采集器按类型填写，按 recordId 字段级合并；主 testInfo 为各类型汇总。",
+      "type": "object",
+      "required": ["totalCases", "passedCases", "failedCases", "testStatus"],
+      "properties": {
+        "totalCases": { "type": "integer", "minimum": 0, "description": "该类型用例总数 = passed + failed + skipped。" },
+        "passedCases": { "type": "integer", "minimum": 0, "description": "该类型通过用例数。" },
+        "failedCases": { "type": "integer", "minimum": 0, "description": "该类型未通过用例数（不含跳过）。" },
+        "skippedCases": { "type": "integer", "minimum": 0, "default": 0, "description": "该类型跳过用例数（可选，默认 0）。" },
+        "passRate": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "该类型通过率（0~100，两位小数）；totalCases=0 时 null。" },
+        "testStatus": { "enum": ["passed", "failed", "notRun"], "description": "该类型整体状态：totalCases>0 且 failedCases=0 → passed；failedCases>0 → failed；totalCases=0 → notRun。" },
+        "testDurationSeconds": { "type": ["integer", "null"], "minimum": 0, "description": "该类型测试耗时（秒，可选）。" },
+        "branchCoveragePercent": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "分支覆盖率（0~100，两位小数，可选）；无数据时 null，不得伪造 0。" },
+        "lineCoveragePercent": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "行覆盖率（0~100，两位小数，可选）；无数据时 null。" },
+        "functionCoveragePercent": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "函数覆盖率（0~100，两位小数，可选）；无数据时 null。" },
+        "coverageStatus": { "type": "string", "description": "覆盖率运行状态（可选），如 complete/partial/running/missing_branch_data/report_failed。" },
+        "failedCaseDetails": {
+          "type": "array",
+          "description": "该类型未通过用例明细（可选，供看板下钻）。",
           "items": { "$ref": "#/$defs/failedCaseDetail" }
         }
       }
