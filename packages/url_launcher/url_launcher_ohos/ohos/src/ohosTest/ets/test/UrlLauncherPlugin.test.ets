@@ -35,7 +35,7 @@ class FakeBinaryMessenger implements BinaryMessenger {
 class EmptyTaskQueue implements TaskQueue {
 }
 
-/** fake Ability context（UrlLauncher 仅持有引用并读 filesDir） */
+/** Fake Ability context (UrlLauncher only holds the reference and reads filesDir) */
 class FakeAbilityContext {
   filesDir: string = '/data/app/files';
 }
@@ -44,7 +44,7 @@ class FakeAbility {
   context: FakeAbilityContext = new FakeAbilityContext();
 }
 
-/** 模拟 FlutterPluginBinding：插件仅调用 getBinaryMessenger()，经 as ESObject 传入 */
+/** Stands in for FlutterPluginBinding: the plugin only calls getBinaryMessenger(); passed with "as ESObject" */
 class FakeEngineBinding {
   private messenger: FakeBinaryMessenger;
 
@@ -57,7 +57,7 @@ class FakeEngineBinding {
   }
 }
 
-/** 模拟 AbilityPluginBinding：插件仅调用 getAbility().context */
+/** Stands in for AbilityPluginBinding: the plugin only calls getAbility().context */
 class FakeAbilityBinding {
   private ability: FakeAbility;
 
@@ -76,8 +76,8 @@ const CH_OPEN_WEBVIEW = 'dev.flutter.pigeon.UrlLauncherApi.openUrlInWebView';
 const CH_CLOSE_WEBVIEW = 'dev.flutter.pigeon.UrlLauncherApi.closeWebView';
 
 /**
- * 统计有效（非 null）handler 的通道数。
- * 反注册是 setMessageHandler(ch, null)：Map 键保留、值为 null，故不能直接用 size。
+ * Counts the channels that have a live (non-null) handler.
+ * Unregistering is setMessageHandler(ch, null): the Map key stays and only the value becomes null, so size cannot be used directly.
  */
 function activeChannelCount(m: FakeBinaryMessenger): number {
   let n = 0;
@@ -101,12 +101,12 @@ function activeChannelCount(m: FakeBinaryMessenger): number {
 }
 
 /**
- * UrlLauncherPlugin.ets 单元测试（生命周期全路径，fake binding 注入）
+ * Unit tests of UrlLauncherPlugin.ets (full lifecycle, with fake bindings injected)
  *
- * 源码语义：
- * - onAttachedToEngine：仅保存 binding；若 urlLauncherApi 已存在（Ability 先到）才补注册
- * - onAttachedToAbility：创建 api 并 setup（engine 未到时 messenger 为 null → setup 空操作）
- * - onDetachedFromAbility / onDetachedFromEngine：setup(messenger, null) 反注册 4 通道
+ * Behavior of the class under test:
+ * - onAttachedToEngine: creates the api and registers the 4 channels, whether or not an Ability ever arrives
+ * - onAttachedToAbility: registers the Ability and injects its context into the api
+ * - onDetachedFromAbility only releases the context; onDetachedFromEngine unregisters the 4 channels
  */
 export default function urlLauncherPluginTest() {
   describe('UrlLauncherPluginTest', () => {
@@ -129,58 +129,58 @@ export default function urlLauncherPluginTest() {
     afterAll(() => {
     });
 
-    // ---------- 标识 ----------
+    // ---------- identity ----------
     it('getUniqueClassName_returns_class_name', 0, () => {
       expect(plugin.getUniqueClassName()).assertEqual('UrlLauncherPlugin');
     });
 
-    // ---------- 生命周期：Engine 先、Ability 后 ----------
+    // ---------- lifecycle: Engine first, then Ability ----------
     it('attachEngine_then_attachAbility_registers_channels', 0, () => {
-      // Engine 单独到达：api 为 null，不注册通道
+      // Engine alone: the 4 channels are already registered, no Ability needed
       plugin.onAttachedToEngine(engineBinding as ESObject);
-      expect(activeChannelCount(messenger)).assertEqual(0);
-      // Ability 到达：创建 api 并 setup → 4 通道生效
+      expect(activeChannelCount(messenger)).assertEqual(4);
+      // Ability arrives: its context is injected into the api
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
-      // 清理
+      // Ability detaches: the channels are not unregistered
       plugin.onDetachedFromAbility();
-      expect(activeChannelCount(messenger)).assertEqual(0);
+      expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
     });
 
-    it('detachAbility_deregisters_channels', 0, () => {
+    it('detachAbility_keeps_channels_registered', 0, () => {
       plugin.onAttachedToEngine(engineBinding as ESObject);
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
-      expect(activeChannelCount(messenger)).assertEqual(0);
+      expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromEngine(engineBinding as ESObject);
     });
 
-    // ---------- 生命周期：Ability 先、Engine 后（延迟 setup） ----------
+    // ---------- lifecycle: Ability first, then Engine; re-attach after detach ----------
     it('attachAbility_before_engine_defers_setup', 0, () => {
-      // Ability 先到：pluginBinding 为 null → setup(null, api) 空操作
+      // Ability arrives first: there is no messenger yet, so nothing is registered (only the context is injected)
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
-      // Engine 到达：api 已存在 → 补注册 4 通道
+      // Engine arrives: the 4 channels are registered right away
       plugin.onAttachedToEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
       plugin.onDetachedFromEngine(engineBinding as ESObject);
     });
 
-    it('reattachEngine_after_detach_needs_ability_to_reregister', 0, () => {
+    it('reattachEngine_after_detach_registers_channels', 0, () => {
       plugin.onAttachedToEngine(engineBinding as ESObject);
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
-      // 解绑 Engine：反注册且 api/binding 置空
+      // Engine detaches: the channels are unregistered and api/binding are cleared
       plugin.onDetachedFromEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
-      // 重新附着 Engine：api 为 null，不注册
+      // Engine re-attached: the 4 channels are registered again, no Ability needed
       plugin.onAttachedToEngine(engineBinding as ESObject);
-      expect(activeChannelCount(messenger)).assertEqual(0);
-      // 重新附着 Ability 后才恢复 4 通道
+      expect(activeChannelCount(messenger)).assertEqual(4);
+      // Re-attaching the Ability only injects its context again; the channels stay at 4
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
@@ -195,7 +195,7 @@ export default function urlLauncherPluginTest() {
       expect(activeChannelCount(messenger)).assertEqual(0);
     });
 
-    // ---------- 未附着时的空态安全 ----------
+    // ---------- safety when nothing is attached ----------
     it('onDetachedFromAbility_without_attach_is_noop', 0, () => {
       plugin.onDetachedFromAbility();
       expect(activeChannelCount(messenger)).assertEqual(0);

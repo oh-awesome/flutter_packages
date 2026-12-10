@@ -1,3 +1,7 @@
+## url_launcher_v6.3.2-ohos-1.0.4-2026.12
+
+- Fixed the issue that `launchUrl` failed with `PlatformException(channel-error)` in a sub engine not attached to a `FlutterAbility`. The fix registers the Pigeon channels in `onAttachedToEngine` and resolves the `UIAbilityContext` needed by `startAbility()` at launch time (the engine's own Ability first, otherwise the most recently attached one; `NO_ABILITY` if none is available) ([#1901](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1901)).
+
 ## url_launcher_v6.3.2-ohos-1.0.2-2026.8
 
 - Fixed the reference leak in `UrlLauncherPlugin` caused by failing to clean up the message handler and null out `urlLauncherApi` (which holds `UIAbilityContext`) in `onDetachedFromAbility`/`onDetachedFromEngine`.
