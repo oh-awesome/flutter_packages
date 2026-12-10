@@ -22,5 +22,13 @@ ARCHIVE_DIR="$WORK_DIR/Archive/out"
 mkdir -p "$ARCHIVE_DIR"
 rm -f "$ARCHIVE_DIR"/*-default-unsigned.hap
 
-# Run the Python runner
+# Run the Python runner, recording the packaging build window so the compile
+# dashboard collector can report the real build duration (not a zero default).
+BUILD_START=$(date +%s)
 python3 "$SCRIPT_DIR/build_hap_for_changed_packages.py"
+BUILD_RC=$?
+BUILD_END=$(date +%s)
+LOG_DIR="$WORK_DIR/Archive/out/unit_tests_logs"
+mkdir -p "$LOG_DIR"
+printf '%s %s\n' "$BUILD_START" "$BUILD_END" > "$LOG_DIR/compile_build_window.txt"
+exit $BUILD_RC

@@ -67,7 +67,7 @@ from pathlib import Path
 FLUTTER_ROOT = Path(__file__).resolve().parents[2]  # flutter_packages repo root
 TZ = timezone(timedelta(hours=8))  # record timestamps use +08 wall clock
 MB = 1048576
-MODULE = 'FlutterPackagesUnitTest'
+MODULE = 'DartUt'
 LIBRARY = 'flutter_packages'  # customFields.library: source library identity
 SCHEMA_VERSION = '1.1.0'
 SOURCE_REPO_URL = 'https://gitcode.com/CPF-Flutter/flutter_packages'
@@ -349,6 +349,24 @@ def read_round_start_marker(log_dir, notes):
     notes.append('info: round start epoch %d read from %s'
                  % (int(value), marker))
     return value
+
+
+def read_compile_build_window(log_dir, notes):
+    """(start, end) epochs of the packaging build, or (None, None).
+
+    build_haps.sh writes $LOG_DIR/compile_build_window.txt around the HAP
+    build so the compile record reports the real build duration instead of
+    a zero-width now/now default.
+    """
+    marker = Path(log_dir) / 'compile_build_window.txt'
+    try:
+        parts = marker.read_text(encoding='utf-8').split()
+        start, end = int(parts[0]), int(parts[1])
+    except (OSError, ValueError, IndexError):
+        return None, None
+    notes.append('info: compile build window %d..%d read from %s'
+                 % (start, end, marker))
+    return start, end
 
 
 def collect_round(files):
@@ -788,6 +806,28 @@ def _custom_fields(plugin, shard, ctx, dart_block=None):
                     'key': 'dart' + key[0].upper() + key[1:],
                     'label': label, 'valueType': 'number', 'value': value,
                     'description': 'Per-plugin Dart coverage (shard lcov)'})
+        # Legacy keys the libboard transform reads (dartBranchCoverage /
+        # dartBranchCoverageDetail / dartCoverageStatus); kept alongside the
+        # *CoveragePercent keys above so both dashboard views render coverage.
+        branch_pct = dart_block.get('branchCoveragePercent')
+        if branch_pct is not None:
+            custom_fields.append({
+                'key': 'dartBranchCoverage', 'label': 'Dart Branch Coverage',
+                'valueType': 'number', 'value': branch_pct, 'unit': '%',
+                'description': 'Per-plugin Dart branch coverage (shard lcov)'})
+        bh = dart_block.get('branchHit', 0)
+        bt = dart_block.get('branchTotal', 0)
+        if bt > 0:
+            custom_fields.append({
+                'key': 'dartBranchCoverageDetail',
+                'label': 'Dart Branch Coverage Detail',
+                'valueType': 'string', 'value': '%d/%d' % (bh, bt),
+                'description': 'Covered/total branch outcomes'})
+        if dart_block.get('coverageStatus'):
+            custom_fields.append({
+                'key': 'dartCoverageStatus', 'label': 'Dart Coverage Status',
+                'valueType': 'string', 'value': dart_block['coverageStatus'],
+                'description': 'Per-plugin Dart coverage run status'})
         for key, label in (
                 ('totalCases', 'Dart Total Cases'),
                 ('passedCases', 'Dart Passed Cases'),
@@ -884,9 +924,9 @@ def _test_info_from_blocks(blocks, duration=None):
     notRun summary (compile-mode records).
     """
     blocks = [b for b in blocks if isinstance(b, dict)]
-    passed = sum(b.get('passedCases', 0) for b in blocks)
-    failed = sum(b.get('failedCases', 0) for b in blocks)
-    skipped = sum(b.get('skippedCases', 0) for b in blocks)
+    passed = sum(_coverage_count(b.get('passedCases', 0)) for b in blocks)
+    failed = sum(_coverage_count(b.get('failedCases', 0)) for b in blocks)
+    skipped = sum(_coverage_count(b.get('skippedCases', 0)) for b in blocks)
     info = _case_summary(passed, failed, skipped)
     info['testProject'] = MODULE
     durations = [b['testDurationSeconds'] for b in blocks
@@ -1416,9 +1456,11 @@ def run_compile_collect(log_dir, args, notes):
     this step only runs after the required HAP build step passed.
     """
     now = int(time.time())
+    win_start, win_end = read_compile_build_window(log_dir, notes)
     round_start = int(args.round_start) if args.round_start is not None \
-        else now
-    round_end = int(args.round_end) if args.round_end is not None else now
+        else (win_start if win_start is not None else now)
+    round_end = int(args.round_end) if args.round_end is not None \
+        else (win_end if win_end is not None else now)
     if round_end < round_start:
         round_end = round_start
     hap_sizes = measure_hap_artifacts()
@@ -1792,13 +1834,24 @@ def merge_record_fields(old, new):
         if isinstance(old_ti, dict) else None
     if blocks:
         basic['testInfo'] = _test_info_from_blocks(blocks, fallback_duration)
+        # The dashboard renders one aggregate suite per record; label it 'UT'
+        # whenever unit-test blocks (Dart / ArkTS) are present so the label
+        # reflects the combined unit-test content instead of drifting to the
+        # last writer's module name.
+        if any(k in basic for k in ('dartTestInfo', 'arktsTestInfo')):
+            basic['testInfo']['testProject'] = 'UT'
     elif isinstance(new_basic.get('testInfo'), dict):
         basic['testInfo'] = copy.deepcopy(new_basic['testInfo'])
     old_bi = basic.get('buildInfo')
     new_bi = new_basic.get('buildInfo')
-    if isinstance(new_bi, dict) and _iso_newer(
-            new_bi.get('startTime'),
-            old_bi.get('startTime') if isinstance(old_bi, dict) else None):
+    # buildInfo reflects the compile/packaging build, owned by the compile
+    # form (a sizeInfo-only record with no test-type block). Test forms
+    # (sdk-unit / arkts_ut / integration) must not override it -- an ohosTest
+    # rebuild failure belongs in testStatus, not the packaging build status.
+    # A test form only seeds buildInfo when none exists yet.
+    new_is_test_form = any(k in new_basic for k in TEST_TYPE_BLOCKS)
+    if isinstance(new_bi, dict) and (
+            not new_is_test_form or not isinstance(old_bi, dict)):
         basic['buildInfo'] = copy.deepcopy(new_bi)
     if _iso_newer(new.get('reportTime'), merged.get('reportTime')):
         merged['reportTime'] = new['reportTime']
