@@ -37,6 +37,11 @@ import display from '@ohos.display'
 
 const TAG: string = "WebViewHostApiImpl";
 
+// The WebView controller is attached once the platform view is mounted. Configuration
+// calls (user agent, JavaScript channels, ...) wait for it, so a bounded timeout is used
+// to report an error to Dart instead of leaving the returned Future pending forever.
+const CONTROLLER_ATTACH_TIMEOUT_MS: number = 10000;
+
 export declare class PlatformViewVisibleAreaEventOptions {
   enable: boolean // Enable variable area monitoring
   ratios: Array<number> // Ratio thresholds for visible area changes, e.g., [0.0, 1.0] means 0% to 100% visible
@@ -95,6 +100,7 @@ export class WebViewHostApiImpl extends WebViewHostApi {
       webView.getController().loadData(data, mimeType, encoding, baseUrl == null || baseUrl.trim().length === 0 ? "resource://rawfile/" : baseUrl , historyUrl == null ? " " : historyUrl);
     } catch (err) {
       Log.e(TAG, "loadDataWithBaseUrl err = " + err);
+      throw new Error('loadDataWithBaseUrl failed: ' + err);
     }
   }
 
@@ -110,6 +116,7 @@ export class WebViewHostApiImpl extends WebViewHostApi {
       webView.setUrl(webView.getController().getUrl());
     } catch (err) {
       Log.e(TAG, "loadUrl err = " + err);
+      throw new Error('loadUrl failed: ' + err);
     }
   }
 
@@ -134,6 +141,7 @@ export class WebViewHostApiImpl extends WebViewHostApi {
       webView.getController().postUrl(url,data.buffer);
     } catch (err) {
       Log.e(TAG, "postUrl err = " + err);
+      throw new Error('postUrl failed: ' + err);
     }
   }
 
@@ -201,6 +209,8 @@ export class WebViewHostApiImpl extends WebViewHostApi {
     webView.waitControllerAttached().then(() => {
       webView.getController().scrollTo(x, y);
       webView.setScrollPosition(x, y);
+    }).catch((err: Error) => {
+      Log.e(TAG, 'scrollTo err = ' + err);
     });
   }
 
@@ -211,6 +221,8 @@ export class WebViewHostApiImpl extends WebViewHostApi {
       const currentY = webView.getScrollY();
       webView.getController().scrollBy(x, y);
       webView.setScrollPosition(currentX + x, currentY + y);
+    }).catch((err: Error) => {
+      Log.e(TAG, 'scrollBy err = ' + err);
     });
   }
 
@@ -256,9 +268,15 @@ export class WebViewHostApiImpl extends WebViewHostApi {
         javaScriptChannel.getJavaScriptChannelName(),
         ["postMessage"]
       )
-      webView.getController().refresh()
+      // registerJavaScriptProxy only needs a refresh to take effect on an already
+      // loaded page. Refreshing while the first page is still loading would reload
+      // (or replace) the initial history entry.
+      if (webView.isPageLoaded()) {
+        webView.getController().refresh()
+      }
     } catch (err) {
       Log.e(TAG, "addJavaScriptChannel err = " + err);
+      throw new Error('addJavaScriptChannel failed: ' + err);
     }
   }
 
@@ -315,6 +333,14 @@ export class WebViewPlatformView extends PlatformView {
 
   private controllerAttached: boolean = false;
 
+  private attachPromise: Promise<void> | null = null;
+
+  private resolveAttach: (() => void) | null = null;
+
+  private rejectAttach: ((error: Error) => void) | null = null;
+
+  private pageLoaded: boolean = false;
+
   private onDisposeCallback?: () => void;
 
   private rotation: number = 0;
@@ -355,12 +381,14 @@ export class WebViewPlatformView extends PlatformView {
   }
 
   onPageBegin = (event: ESObject) => {
+    this.pageLoaded = false;
     if (this.webViewClint) {
       this.webViewClint.onPageStarted(this, event.url);
     }
   }
 
   onPageEnd = (event: ESObject) => {
+    this.pageLoaded = true;
     if (this.webViewClint) {
       this.webViewClint.onPageFinished(this, event.url);
     }
@@ -471,11 +499,28 @@ export class WebViewPlatformView extends PlatformView {
 
   onControllerAttached = () => {
     Log.d(TAG, "onControllerAttached");
-    if (this.userAgentString) {
-      this.setCustomUserAgent(this.userAgentString);
-      this.controller.refresh();
-    }
     this.controllerAttached = true;
+    if (this.userAgentString) {
+      try {
+        this.setCustomUserAgent(this.userAgentString);
+        // A refresh is only needed when the controller is attached again for a page
+        // that has already been loaded. On the first attach there is nothing to reload.
+        if (this.pageLoaded) {
+          this.controller.refresh();
+        }
+      } catch (err) {
+        Log.e(TAG, 'onControllerAttached setCustomUserAgent err = ' + err);
+      }
+    }
+    // Release every operation that was waiting for the controller before registering
+    // the channels, so callers observe the user agent and the attached controller.
+    const resolveAttach: (() => void) | null = this.resolveAttach;
+    this.resolveAttach = null;
+    this.rejectAttach = null;
+    this.attachPromise = null;
+    if (resolveAttach) {
+      resolveAttach();
+    }
     this.reRegisterJavaScriptChannels();
   }
 
@@ -537,6 +582,12 @@ export class WebViewPlatformView extends PlatformView {
   }
 
   dispose(): void {
+    if (this.rejectAttach) {
+      this.rejectAttach(new Error('The WebView was disposed before its controller was attached.'));
+      this.rejectAttach = null;
+      this.resolveAttach = null;
+      this.attachPromise = null;
+    }
     this.controller.stopAllMedia();
     this.onDisposeCallback && this.onDisposeCallback();
   }
@@ -574,6 +625,10 @@ export class WebViewPlatformView extends PlatformView {
 
   getUrl(): string {
     return this.tempUrl;
+  }
+
+  isPageLoaded(): boolean {
+    return this.pageLoaded;
   }
 
   getWebCookieManager(): web_webview.WebCookieManager {
@@ -625,25 +680,36 @@ export class WebViewPlatformView extends PlatformView {
     this.returnValueForShouldOverrideUrlLoading = value;
   }
 
-  async waitControllerAttached() {
-    if (!this.controllerAttached) {
-      await this.checkControllerAttached();
+  async waitControllerAttached(): Promise<void> {
+    if (this.controllerAttached) {
+      return;
+    }
+    if (this.attachPromise == null) {
+      this.attachPromise = new Promise<void>((resolve: () => void, reject: (error: Error) => void) => {
+        const timeoutId: number = setTimeout(() => {
+          this.attachPromise = null;
+          this.resolveAttach = null;
+          this.rejectAttach = null;
+          reject(new Error(`The WebView controller was not attached within ${CONTROLLER_ATTACH_TIMEOUT_MS} ms.`));
+        }, CONTROLLER_ATTACH_TIMEOUT_MS);
+        this.resolveAttach = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+        this.rejectAttach = (error: Error) => {
+          clearTimeout(timeoutId);
+          reject(error);
+        };
+      });
+    }
+    const attachPromise: Promise<void> | null = this.attachPromise;
+    if (attachPromise != null) {
+      await attachPromise;
     }
   }
 
   checkControllerAttached(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      try {
-        let intervalId = setInterval(() => {
-          if (this.controllerAttached) {
-            clearInterval(intervalId);
-            resolve();
-          }
-        }, 20)
-      } catch (err) {
-        reject();
-      }
-    })
+    return this.waitControllerAttached();
   }
 
   addJavaScriptChannel(channel: JavaScriptChannel) {
@@ -670,7 +736,9 @@ export class WebViewPlatformView extends PlatformView {
           ["postMessage"]
         )
       })
-      this.controller.refresh()
+      if (this.pageLoaded) {
+        this.controller.refresh()
+      }
     } catch (err) {
       Log.e(TAG, "reRegisterJavaScriptChannels err = " + err);
     }

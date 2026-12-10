@@ -38,7 +38,7 @@ export interface WebSettings {
 
   getJavaScriptEnabled(): boolean;
 
-  setUserAgentString(userAgentString: string): void;
+  setUserAgentString(userAgentString: string): Promise<void>;
 
   setMediaPlaybackRequiresUserGesture(require: boolean): void;
 
@@ -124,9 +124,9 @@ export class WebSettingsHostApiImpl extends WebSettingsHostApi {
     webSettings.setJavaScriptEnabled(flag);
   }
 
-  setUserAgentString(instanceId: number, userAgentString: string) {
+  async setUserAgentString(instanceId: number, userAgentString: string): Promise<void> {
     const webSettings:WebSettings = this.instanceManager.getInstance(instanceId);
-    webSettings.setUserAgentString(userAgentString);
+    await webSettings.setUserAgentString(userAgentString);
   }
 
   setMediaPlaybackRequiresUserGesture(instanceId: number, require: boolean) {
