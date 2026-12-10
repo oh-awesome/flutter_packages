@@ -100,6 +100,11 @@ preparation_steps:
     args: ["flutter_packages", "oh-3.44.9-dev"]
     required: true
 
+# Compilation steps - the gate compile. The integration resource package
+# (tests@packages + PR info) is assembled here rather than in the shared
+# preparation, so forms that run no device tests (sdk-unit Dart tests,
+# arkts_ut) do not clone the tests repo needlessly.
+compilation_steps:
   - name: Prepare Tests
     script: .ci/scripts/clone_project.sh
     description: Prepare testcases
@@ -109,12 +114,9 @@ preparation_steps:
   - name: Prepare Integration Test
     script: .ci/scripts/prepare_integration_test.sh
     description: Generate PR info and move tests to archive directory for integration test
-    args: ["oh-3.44.9-dev"]
+    args: ["$TARGET_BRANCH"]
     required: true
 
-# Compilation steps - executed in order (the gate compile: unchanged
-# behavior; the integration resource package comes from preparation).
-compilation_steps:
   - name: Build haps
     script: .ci/scripts/build_haps.sh
     description: Build haps for changed packages

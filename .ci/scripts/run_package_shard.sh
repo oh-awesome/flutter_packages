@@ -88,7 +88,8 @@ run_test() {
         }
         # stdout = pure dart-test JSON Lines protocol (dashboard input);
         # stderr (build progress/warnings) goes only to the human log.
-        flutter test --branch-coverage --machine \
+        # 20-minute cap so a hung test cannot consume the round's budget.
+        timeout 1200 flutter test --branch-coverage --machine \
             --coverage-path="$COVERAGE_OUT" 2>> "$LOG_FILE" \
             | tee "$METRICS_FILE" >> "$LOG_FILE"
         return ${PIPESTATUS[0]}
@@ -101,7 +102,7 @@ run_test() {
     # flags, so pure Dart shards run without coverage (the scheduler
     # tolerates a missing lcov file).
     echo "[$(date +%H:%M:%S)] INFO: pure Dart package - dart test on the standalone VM (no coverage)" | tee -a "$LOG_FILE"
-    dart test --reporter=json 2>> "$LOG_FILE" \
+    timeout 1200 dart test --reporter=json 2>> "$LOG_FILE" \
         | tee "$METRICS_FILE" >> "$LOG_FILE"
     return ${PIPESTATUS[0]}
 }

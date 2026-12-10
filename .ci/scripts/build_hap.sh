@@ -31,10 +31,10 @@ function build_hap() {
 
     log_info "Building hap for $project_name in $BUILD_MODE mode"
     local build_cmd="flutter build hap --$BUILD_MODE"
-    run_cmd "$build_cmd" || {
-        log_error "flutter build hap failed for $project_name"
-        exit 1
-    }
+    # Don't abort on the build exit code: `flutter build hap` returns non-zero
+    # without a signing config (the compile node has none) yet still produces
+    # the unsigned HAP. Success is judged by the fresh HAP below, not the exit.
+    run_cmd "$build_cmd"
 
     # Archive HAP file
     local hap_source="$PROJECT_DIR/$project_name/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap"
