@@ -15,5 +15,12 @@ if ! command -v python3 &> /dev/null; then
     exit 1
 fi
 
+# Clear last round's HAPs: measure_hap_artifacts has no mtime filter, so a
+# plugin that fails today would otherwise report yesterday's HAP as fresh.
+WORK_DIR="${WORK_DIR:-$(pwd)}"
+ARCHIVE_DIR="$WORK_DIR/Archive/out"
+mkdir -p "$ARCHIVE_DIR"
+rm -f "$ARCHIVE_DIR"/*-default-unsigned.hap
+
 # Run the Python runner
 python3 "$SCRIPT_DIR/build_hap_for_changed_packages.py"
