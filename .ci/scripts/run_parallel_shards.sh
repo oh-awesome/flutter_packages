@@ -182,6 +182,31 @@ if [ ${#LCOV_FILES[@]} -gt 0 ]; then
     rm -rf "$NORM_DIR"
     echo "[$(date +%H:%M:%S)] Coverage: merged ${#LCOV_FILES[@]} file(s) -> $MERGED_LCOV"
 
+    # Exclude code-generated Dart sources so the HTML report and BRDA status
+    # match the dashboard. Rules come from the shared patterns file also read
+    # by collect_packages_unit_dashboard.py (_is_generated_source), so the two
+    # cannot drift. Filter whole SF sections; works on lcov-merged and
+    # concatenated tracefiles alike.
+    GEN_PATTERNS="$REPO_ROOT/.ci/resources/generated_source_patterns.txt"
+    FILTERED_LCOV="$MERGED_LCOV.filtered"
+    awk -F: -v pfile="$GEN_PATTERNS" '
+        BEGIN {
+            n = 0;
+            while ((getline line < pfile) > 0) {
+                sub(/#.*/, "", line);
+                gsub(/^[ \t]+|[ \t]+$/, "", line);
+                if (line != "") pats[++n] = line;
+            }
+            close(pfile);
+        }
+        /^SF:/ {
+            sf = tolower(substr($0, 4)); gsub(/\\/, "/", sf);
+            skip = 0;
+            for (i = 1; i <= n; i++) if (sf ~ pats[i]) { skip = 1; break }
+        }
+        { if (!skip) print }
+    ' "$MERGED_LCOV" > "$FILTERED_LCOV" && mv "$FILTERED_LCOV" "$MERGED_LCOV"
+
     HTML_REPORT_DIR="$LOG_DIR/reports/coverage_html"
     GENHTML_OK=true
     if command -v genhtml >/dev/null 2>&1; then
