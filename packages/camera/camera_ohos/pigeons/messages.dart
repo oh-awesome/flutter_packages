@@ -205,18 +205,21 @@ abstract class CameraApi {
   @async
   void setJpegImageQuality(int quality);
 
-  /// Sets the OHOS photo quality prioritization strategy on the photo output
-  /// (API 21+; ignored on older APIs).
+  /// Enables or disables zero-shutter-lag capture for the OHOS deferred
+  /// photography pipeline. Works on every API level.
   ///
-  /// Used to implement the platform interface's zero-shutter-lag API:
-  /// enabling maps to `PhotoQualityPrioritization.SPEED` (trade image quality
-  /// for capture latency), disabling maps back to the default priority.
-  /// Supported-ness is queried via [isZeroShutterLagSupported].
+  /// The toggle only controls the deferred-photography delivery mode: enabling
+  /// maps to `DeliveryMode.FAST_MODE` (image buffer handed over as soon as
+  /// possible), disabling keeps the balanced default (`DeliveryMode.BALANCE_MODE`).
+  /// Photo quality prioritization is never set. Supported-ness is queried via
+  /// [isZeroShutterLagSupported].
   @async
   void setZeroShutterLagEnabled(bool enabled);
 
-  /// Returns whether zero-shutter-lag (speed-priority) capture can be
-  /// enabled on the current photo output (API 21+; false on older APIs).
+  /// Returns whether zero-shutter-lag capture is supported. Always returns
+  /// true: the toggle only selects the deferred-photography delivery mode
+  /// (available since API 11), so there is no device/API gate behind this
+  /// query anymore.
   @async
   bool isZeroShutterLagSupported();
 

@@ -513,11 +513,15 @@ export abstract class CameraApi {
   abstract setImageFileFormat(format: PlatformImageFileFormat, result: Result<void>): void;
   /* Sets the JPEG compression quality (1-100) for captured still images.*/
   abstract setJpegImageQuality(quality: number, result: Result<void>): void;
-  /* Sets whether zero-shutter-lag (SPEED photo quality prioritization) is enabled.*/
+  /*
+  *  Enables or disables zero-shutter-lag capture (controls the deferred-photography
+  *  delivery mode; photo quality prioritization is never set). Works on every API level.
+  */
   abstract setZeroShutterLagEnabled(enabled: boolean): Promise<void>;
   /*
-  *  Returns whether zero-shutter-lag (speed-priority) capture is supported on the
-  *  current photo output.
+  *  Returns whether zero-shutter-lag capture is supported. Always returns true: the
+  *  toggle only selects the deferred-photography delivery mode (available since
+  *  API 11), so there is no device/API gate behind this query anymore.
   */
   abstract isZeroShutterLagSupported(result: Result<boolean>): void;
   /** The codec used by CameraApi. */

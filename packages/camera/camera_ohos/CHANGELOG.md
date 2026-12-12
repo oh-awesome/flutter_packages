@@ -11,10 +11,15 @@
 
   Zero-shutter-lag support (`isZeroShutterLagSupported` /
   `setZeroShutterLagEnabled` from the upstream 0.12.2 platform interface),
-  mapped to photo output quality prioritization
-  (`PhotoQualityPrioritization.SPEED`, API 21+; unsupported / ignored on
-  older APIs). The requested state is preserved across camera switches and
-  session rebuilds, mirroring the upstream iOS implementation.
+  acting as a delivery-mode toggle for the deferred-photography second-stage
+  image fetch: enabled maps to fast delivery (`DeliveryMode.FAST_MODE`),
+  disabled keeps the balanced delivery mode (`DeliveryMode.BALANCE_MODE`) so
+  the default behavior is unchanged. `isZeroShutterLagSupported` always
+  returns `true` (no API-level gate or capability probe; the toggle works on
+  every API level because the delivery mode is available since API 11).
+  Photo output quality prioritization is never set; priority stays on the
+  system default for both toggle states. The requested state is preserved
+  across camera switches.
 
 * **Fixed:**
 
@@ -30,11 +35,6 @@
   delivered format (NV21, `1003` → `ImageFormatGroup.nv21`, `2000` →
   `ImageFormatGroup.jpeg`; formats without a faithful group report as
   `unknown`), and the legacy Android constant branches were removed.
-  ZSL (zero-shutter-lag) calls are now isolated behind an explicit version
-  gate (`deviceInfo.sdkApiVersion >= 21`) plus a cached photoOutput
-  capability probe, so pre-API 21 runtimes short-circuit without touching
-  the API 21+ symbols (no more throw-and-catch noise) and the camera-switch
-  replay stays silent when the gate is off.
   `stopImageStream` no longer unconditionally restarts the preview. A stop
   landing on an instance with no active image stream (for example a
   Dart-side subscription cancel reaching a freshly recreated instance
@@ -49,6 +49,11 @@
   the request is deferred and re-evaluated once the transition settles, and
   dropped silently when its cameraId has gone stale (the Dart side
   re-subscribes under the new cameraId).
+  Media-library image-data deliveries with an undefined payload (thermal/
+  pipeline error notices, observed on device after ~20 rapid shots under
+  high temperature with the balanced delivery mode) no longer consume the
+  in-flight takePicture result, so those shots no longer fail and the real
+  image delivered right after is no longer dropped.
 
 ## camera-0.12.0+2-ohos-1.0.0 - 2026.08
 

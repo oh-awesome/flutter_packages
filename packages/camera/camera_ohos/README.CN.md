@@ -123,7 +123,7 @@ Flutter 框架版本与本包所基于的上游 `camera` TAG、代码分支对�
 从旧版本（`0.10.10` 系列）升级到 `0.12.2` 时：
 
 - **Pigeon 重构**：旧的 MethodChannel 通信路径已移除，通信统一走 Pigeon 通道；`CameraException.code` 透出的错误码已稳定化（如 `setDescriptionWhileRecordingUnsupported`、`EXPOSURE_POINT_ERROR`、`setFocusModeFailed`），依赖原始错误文案匹配的代码需要排查调整。
-- **0.12.2 新增**：`startVideoCapturing` 支持 `videoOutputPath`（可将录像写入调用方提供的、以 `.mp4` 结尾的应用沙箱路径）；新增零快门延迟接口 `isZeroShutterLagSupported` / `setZeroShutterLagEnabled`（API 21+；低版本 API 通过 `sdkApiVersion` 版本门与能力探测双层门禁隔离，调用不会触碰高版本符号）。
+- **0.12.2 新增**：`startVideoCapturing` 支持 `videoOutputPath`（可将录像写入调用方提供的、以 `.mp4` 结尾的应用沙箱路径）；新增零快门延迟接口 `isZeroShutterLagSupported` / `setZeroShutterLagEnabled`（支持性查询恒返回 `true`，无 API 级别门槛；开关在所有 API 级别均生效）。ZSL 开关只控制延迟取图的交付模式（FAST/BALANCE），不改动照片画质优先级；提速收益依赖设备 HAL 实现，详见接口表下方「零快门延迟补充说明」。
 - 完整变更清单见 [CHANGELOG.md](./CHANGELOG.md) 的 `camera-v0.12.2-ohos-1.0.0` 段。
 
 ### 2.2 权限要求
@@ -240,9 +240,11 @@ Flutter 框架版本与本包所基于的上游 `camera` TAG、代码分支对�
 | pausePreview(int cameraId)                                                                                                                                     | Future<void>                                           | 暂停当前帧的预览显示                 | function | yes          |
 | resumePreview(int cameraId)                                                                                                                                    | Future<void>                                           | 恢复已暂停的预览显示                 | function | yes          |
 | setDescriptionWhileRecording([CameraDescription](#CameraDescription) description)                                                                              | Future<void>                                           | 在录制过程中切换当前使用的摄像头           | function | no           |
-| isZeroShutterLagSupported(int cameraId)                                                                                                                         | Future<bool>                                           | 查询当前相机的照片输出是否支持启用零快门延迟拍摄（API 21+；不支持设备或低版本 API 返回 `false`，低版本由 `sdkApiVersion` 版本门短路、不触碰高版本符号）。查询时机：须在拍照模式就绪后调用，录像模式中返回 `false` 且结果不缓存，切回拍照后需重新查询 | function | yes (API 21+) |
-| setZeroShutterLagEnabled(int cameraId, bool enabled)                                                                                                            | Future<void>                                           | 启用/禁用零快门延迟拍摄，映射为照片输出画质优先级（`PhotoQualityPrioritization.SPEED`，API 21+；不支持设备或低版本 API 为 no-op，低版本由版本门短路并保持尽力而为语义：仍返回成功、请求不计入重放） | function | yes (API 21+) |
+| isZeroShutterLagSupported(int cameraId)                                                                                                                         | Future<bool>                                           | 查询零快门延迟拍摄是否可用：恒返回 `true`（开关只切换取图交付模式，无设备/API 门槛）。查询时机：须在拍照模式就绪后调用，录像模式中返回 `true` 仅供观测、结果不缓存，切回拍照后需重新查询 | function | yes          |
+| setZeroShutterLagEnabled(int cameraId, bool enabled)                                                                                                            | Future<void>                                           | 启用/禁用零快门延迟拍摄，只控制延迟取图的交付模式（启用映射为 `DeliveryMode.FAST_MODE` 快速交付，禁用保持 `DeliveryMode.BALANCE_MODE` 默认平衡行为；不改动照片画质优先级，优先级保持系统默认）。所有 API 级别均生效；尽力而为语义：实际收益取决于设备 HAL，请求会跨相机切换保留并在重建后重放 | function | yes          |
 | buildPreview(int cameraId)                                                                                                                                     | Widget                                                 | 构建预览控件                     | function | yes          |
+
+> **零快门延迟（ZSL）补充说明**：`isZeroShutterLagSupported` 恒返回 `true`（开关只切换取图交付模式，无设备/API 门槛），查询结果不保证必有可测的拍照提速收益。开关只控制延迟取图的交付模式：启用时第二段取图走 `DeliveryMode.FAST_MODE`（单回调快速交付），禁用时保持 `DeliveryMode.BALANCE_MODE`（先交付缓冲、后台重写高清结果），照片画质优先级完全由系统默认决定，收益为尽力而为（best-effort）语义：实际收益取决于设备 HAL 是否为对应摄像头配置了快速拍照路径，同一设备不同摄像头可能差异显著（实测样例：同一真机后摄拍照链路稳态约 -16%，前摄收益≈0，该数据测于画质优先级联动实现时期，仅供参考）。收益可通过 hilog 中 `capture to file: <n>ms (zslRequested=...)` 行观测（domain 0x00FF / tag Flutter）。
 
 ## 4. 属性
 

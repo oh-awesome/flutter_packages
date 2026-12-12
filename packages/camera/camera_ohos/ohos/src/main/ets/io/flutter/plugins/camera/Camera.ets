@@ -41,7 +41,6 @@ import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import { DeviceOrientation } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/systemchannels/PlatformChannel';
 import display from '@ohos.display';
 import { AudioPermission, CameraPermissions } from './CameraPermissions';
-import { ZslCapability, ZslVersionGate } from './ZslCapability';
 import {
   CameraEventApi,
   PlatformCameraState,
@@ -134,12 +133,10 @@ export class Camera implements CameraCaptureStateListener {
   // no re-encoding). OHOS PhotoCaptureSetting.quality only offers a 3-level enum and cannot express
   // 1-100 precision, so captures are re-encoded with ImagePacker at this quality when writing to disk.
   private jpegQuality: number | null = null;
-  // Zero-shutter-lag (SPEED photo priority) request state; re-applied on session rebuilds
-  // and replayed onto recreated Camera instances by CameraApiImpl.
+  // Zero-shutter-lag request state; selects FAST_MODE over BALANCE_MODE for the
+  // deferred-photography second-stage image fetch. Photo quality prioritization is
+  // never touched, and CameraApiImpl replays the flag onto recreated Camera instances.
   private zeroShutterLagRequested: boolean = false;
-  // ZSL API version gate + cached capability probe; short-circuits all ZSL calls on
-  // pre-API 21 runtimes so the PhotoQualityPrioritization symbols are never touched.
-  private zslCapability: ZslCapability = new ZslCapability();
   // Start time of the in-flight capture, used to measure the full capture-to-file latency.
   private captureStartTime: number = 0;
   private displayChangeCallback: ((_displayId: number) => void) | null = null;
@@ -169,15 +166,9 @@ export class Camera implements CameraCaptureStateListener {
     fps: number = 30,
     videoBitrate: number = 100000000,
     audioBitrate: number = 48000,
-    zslGate?: ZslVersionGate,
   ) {
     if (ability == null) {
       throw new Error('No Ability available!');
-    }
-    // ZSL gate injection: the default production gate reads sdkApiVersion once; tests
-    // inject a fake gate to simulate pre-API 21 runtimes without a real low-API device.
-    if (zslGate) {
-      this.zslCapability = new ZslCapability(zslGate);
     }
 
     this.ability = ability;
@@ -1129,7 +1120,6 @@ export class Camera implements CameraCaptureStateListener {
       await this.photoSession.start();
       this.enableAutoDeviceSwitch(this.photoSession);
       await this.applyFlashMode(this.photoSession);
-      this.applyZeroShutterLag();
       if (this.pausedPreview) {
         await this.previewOutput.stop();
       }
@@ -1148,14 +1138,34 @@ export class Camera implements CameraCaptureStateListener {
     }
   }
 
+  // Picks the delivery mode for the deferred-photography second-stage image fetch.
+  // A ZSL request maps to FAST_MODE so the image buffer is handed over as soon as
+  // possible; otherwise BALANCE_MODE keeps the default balanced behavior (fast draft
+  // first, high-quality rewrite afterwards).
+  private getDeliveryMode(): photoAccessHelper.DeliveryMode {
+    return this.zeroShutterLagRequested ? photoAccessHelper.DeliveryMode.FAST_MODE
+      : photoAccessHelper.DeliveryMode.BALANCE_MODE;
+  }
+
   mediaLibRequestBuffer(photoAsset: photoAccessHelper.PhotoAsset) {
+    const deliveryMode = this.getDeliveryMode();
     let requestOptions: photoAccessHelper.RequestOptions = {
-      deliveryMode: photoAccessHelper.DeliveryMode.BALANCE_MODE,
+      deliveryMode: deliveryMode,
     }
+    Log.i(TAG, 'mediaLibRequestBuffer: deliveryMode=' +
+      (deliveryMode === photoAccessHelper.DeliveryMode.FAST_MODE ? 'FAST_MODE' : 'BALANCE_MODE'));
     let that = this;
     photoAccessHelper.MediaAssetManager.requestImageData(this.applicationContext, photoAsset,
       requestOptions, {
         onDataPrepared(data: ArrayBuffer) {
+          // Thermal/pipeline error notices can arrive as an undefined payload (observed on
+          // device under high temperature with BALANCE_MODE); consuming one as the capture
+          // result would fail the shot and drop the real image delivered right after. Skip
+          // it and let the subsequent real delivery complete the request.
+          if (data === undefined) {
+            Log.i(TAG, 'onDataPrepared: undefined payload (pipeline error notice), ignored');
+            return;
+          }
           that.convertBufferToFile(data).catch((error: Error) => {
             Log.e(TAG, 'convertBufferToFile failed: ' + error.message)
           });
@@ -1237,59 +1247,24 @@ export class Camera implements CameraCaptureStateListener {
     result.success(null);
   }
 
+  // Always reports supported. After the delivery-mode-only rework the ZSL toggle
+  // selects the deferred-photography delivery mode only (getDeliveryMode: FAST_MODE
+  // vs BALANCE_MODE; photoAccessHelper DeliveryMode is available since API 11), and
+  // photo quality prioritization is never set, so no API 21 symbol remains behind
+  // this query to gate on.
   public isZeroShutterLagSupported(): boolean {
-    const photoOutput = this.photoOutput;
-    // The version gate inside isCapable short-circuits on pre-API 21 runtimes without
-    // touching photoOutput; on API21+ the probe result is cached per Camera instance.
-    const capable: boolean = photoOutput != null && this.zslCapability.isCapable(photoOutput);
-    Log.i(TAG, 'ZeroShutterLag: supported=' + capable);
-    return capable;
+    Log.i(TAG, 'ZeroShutterLag: supported=true (always)');
+    return true;
   }
 
-  // Re-applies the stored request to the live photoOutput. No-ops when the request is
-  // off (devices never touched keep their stock default priority), when no photoOutput
-  // exists (video mode), or when the version/capability gate is false. Errors are
-  // logged only; the try/catch stays as defense-in-depth for gate misjudgement.
-  private applyZeroShutterLag(): void {
-    const photoOutput = this.photoOutput;
-    if (!this.zeroShutterLagRequested || photoOutput == null) {
-      return;
-    }
-    if (!this.zslCapability.isCapable(photoOutput)) {
-      return;
-    }
-    try {
-      photoOutput.setPhotoQualityPrioritization(camera.PhotoQualityPrioritization.SPEED);
-      Log.i(TAG, 'ZeroShutterLag: replayed SPEED after session rebuild');
-    } catch (e) {
-      Log.e(TAG, 'applyZeroShutterLag: ' + e.message);
-    }
-  }
-
-  // Stores the request and applies it to the live photoOutput when present. Disabling
-  // restores HIGH_QUALITY once while the output is live; session rebuilds with the flag
-  // off are no-ops so devices never touched keep their stock default priority. On
-  // pre-API 21 runtimes (or when the capability gate is false) the setting is skipped
-  // but the request is still recorded and success is reported unconditionally, keeping
-  // the best-effort contract intact.
+  // Records the ZSL request flag only. The flag selects the deferred-photography
+  // delivery mode (getDeliveryMode: FAST_MODE vs BALANCE_MODE); photo quality
+  // prioritization is never touched, so priority stays on the system default for both
+  // toggle states (disabling does not force HIGH_QUALITY). Success is reported
+  // unconditionally, keeping the best-effort contract intact.
   public setZeroShutterLagEnabled(result: MethodResult, enabled: boolean): void {
     this.zeroShutterLagRequested = enabled;
-    const photoOutput = this.photoOutput;
-    if (photoOutput != null) {
-      if (!this.zslCapability.isCapable(photoOutput)) {
-        Log.i(TAG, 'ZeroShutterLag: photo quality prioritization skipped: capability gate false');
-      } else {
-        try {
-          photoOutput.setPhotoQualityPrioritization(
-            enabled ? camera.PhotoQualityPrioritization.SPEED : camera.PhotoQualityPrioritization.HIGH_QUALITY);
-          Log.i(TAG, 'ZeroShutterLag: photo quality prioritization set to ' + (enabled ? 'SPEED' : 'HIGH_QUALITY'));
-        } catch (e) {
-          Log.e(TAG, 'setZeroShutterLagEnabled: ' + e.message);
-        }
-      }
-    } else {
-      Log.i(TAG, 'ZeroShutterLag: photo quality prioritization skipped: no photoOutput (video mode)');
-    }
+    Log.i(TAG, 'ZeroShutterLag: request recorded (enabled=' + enabled + ')');
     result.success(null);
   }
 
@@ -1483,7 +1458,6 @@ export class Camera implements CameraCaptureStateListener {
       step = 'session.start';
       await this.photoSession.start();
       this.enableAutoDeviceSwitch(this.photoSession);
-      this.applyZeroShutterLag();
     } catch (e) {
       // The stream build failed; the fallback below lands the instance in plain
       // photo preview, so the marker must read "no stream".

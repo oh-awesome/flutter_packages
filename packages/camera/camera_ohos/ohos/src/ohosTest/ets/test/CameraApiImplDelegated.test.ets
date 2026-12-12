@@ -40,10 +40,8 @@ import {
   Result
 } from '../../../main/ets/io/flutter/plugins/camera/Messages';
 import { CameraPermissions } from '../../../main/ets/io/flutter/plugins/camera/CameraPermissions';
-import { ZslVersionGate } from '../../../main/ets/io/flutter/plugins/camera/ZslCapability';
 import { Point } from '../../../main/ets/io/flutter/plugins/camera/features/Point';
 import {
-  FakeZslGate,
   MockAbilityBinding,
   MockBinaryMessenger,
   StubPigeonResult,
@@ -249,21 +247,6 @@ function makeDelegatedApi(failMode: string): DelegateHandle {
   const api: CameraApiImpl =
     new CameraApiImpl(new MockAbilityBinding().getAbility(), new MockBinaryMessenger(),
       makeFakeTextureRegistry());
-  const fake: FakeCamera = new FakeCamera();
-  fake.failMode = failMode;
-  (api as ESObject).camera = (fake as ESObject) as Object;
-  (api as ESObject).textureRegistry =
-    (new WorkingRegistryShell() as ESObject) as Object;
-  const handle: DelegateHandle = { api: api, fake: fake };
-  return handle;
-}
-
-// Same wiring as makeDelegatedApi, plus an injected ZSL version gate, so the
-// gate short-circuit paths can be exercised on any device.
-function makeDelegatedApiWithGate(failMode: string, gate: ZslVersionGate): DelegateHandle {
-  const api: CameraApiImpl =
-    new CameraApiImpl(new MockAbilityBinding().getAbility(), new MockBinaryMessenger(),
-      makeFakeTextureRegistry(), gate);
   const fake: FakeCamera = new FakeCamera();
   fake.failMode = failMode;
   (api as ESObject).camera = (fake as ESObject) as Object;
@@ -602,52 +585,41 @@ export default function cameraApiImplDelegatedTest() {
       expect(((handle.api as ESObject).camera == null)).assertTrue();
     });
 
-    it('zslGateFalse_isSupportedShortCircuitsWithoutDelegation', 0, () => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(false));
-      const result: StubBooleanResult = new StubBooleanResult();
-      handle.api.isZeroShutterLagSupported(result);
-      expect(result.successValues.length).assertEqual(1);
-      expect(result.successValues[0]).assertEqual(false);
-      // Short-circuit: the camera delegate must never be reached.
-      expect(handle.fake.calls.indexOf('isZeroShutterLagSupported') < 0).assertTrue();
-    });
-
-    it('zslGateFalse_setRecordsNothingAndResolves', 0, async (): Promise<void> => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(false));
-      await handle.api.setZeroShutterLagEnabled(true);
-      // Best-effort contract: success without recording the request, so the
-      // camera-switch replay stays silent.
-      expect(handle.fake.calls.indexOf('setZeroShutterLagEnabled:true') < 0).assertTrue();
-      expect(((handle.api as ESObject).zeroShutterLagRequested as boolean)).assertEqual(false);
-    });
-
-    it('zslGateTrue_isSupportedDelegatesTrue', 0, () => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(true));
+    it('zsl_isSupportedAlwaysTrueAndDelegates', 0, () => {
+      const handle: DelegateHandle = makeDelegatedApi('');
       const result: StubBooleanResult = new StubBooleanResult();
       handle.api.isZeroShutterLagSupported(result);
       expect(result.successValues.length).assertEqual(1);
       expect(result.successValues[0]).assertEqual(true);
+      // Constant-true query: still delegates to Camera so the delegation path
+      // stays covered; the null-camera error path is covered by the guards suite.
       expect(handle.fake.calls.indexOf('isZeroShutterLagSupported') >= 0).assertTrue();
     });
 
-    it('zslGateTrue_setDelegatesAndRecords', 0, async (): Promise<void> => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(true));
+    it('zsl_setDelegatesAndRecords', 0, async (): Promise<void> => {
+      const handle: DelegateHandle = makeDelegatedApi('');
       await handle.api.setZeroShutterLagEnabled(true);
       expect(handle.fake.calls.indexOf('setZeroShutterLagEnabled:true') >= 0).assertTrue();
       expect(((handle.api as ESObject).zeroShutterLagRequested as boolean)).assertEqual(true);
     });
 
-    it('zslGateFalse_replayBlockedByGateDoubleGuard', 0, () => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(false));
-      // Simulate a stale request state: even with the request flag set, the gate
-      // double-guard in replayCameraOutputSettings must block the delegation.
-      (handle.api as ESObject).zeroShutterLagRequested = true;
+    it('zsl_setFalseRecordsFalseAndDelegates', 0, async (): Promise<void> => {
+      const handle: DelegateHandle = makeDelegatedApi('');
+      await handle.api.setZeroShutterLagEnabled(false);
+      expect(handle.fake.calls.indexOf('setZeroShutterLagEnabled:false') >= 0).assertTrue();
+      expect(((handle.api as ESObject).zeroShutterLagRequested as boolean)).assertEqual(false);
+    });
+
+    it('zsl_replayRequiresExplicitRequest', 0, () => {
+      const handle: DelegateHandle = makeDelegatedApi('');
+      // Default state: no explicit request, the replay must stay silent so
+      // sessions that never toggled ZSL keep the balanced delivery mode.
       (handle.api as ESObject).replayCameraOutputSettings();
       expect(handle.fake.calls.indexOf('setZeroShutterLagEnabled:true') < 0).assertTrue();
     });
 
-    it('zslGateTrue_replayDelegates', 0, () => {
-      const handle: DelegateHandle = makeDelegatedApiWithGate('', new FakeZslGate(true));
+    it('zsl_replayDelegatesWhenRequested', 0, () => {
+      const handle: DelegateHandle = makeDelegatedApi('');
       (handle.api as ESObject).zeroShutterLagRequested = true;
       (handle.api as ESObject).replayCameraOutputSettings();
       expect(handle.fake.calls.indexOf('setZeroShutterLagEnabled:true') >= 0).assertTrue();

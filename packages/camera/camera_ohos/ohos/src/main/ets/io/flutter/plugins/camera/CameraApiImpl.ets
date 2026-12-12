@@ -37,7 +37,6 @@ import { FlashMode } from './features/flash/FlashMode';
 import { ExposureMode } from './features/exposurelock/ExposureMode';
 import { Point } from './features/Point';
 import { Camera } from './Camera';
-import { DeviceZslVersionGate, ZslVersionGate } from './ZslCapability';
 import { CameraPermissions } from './CameraPermissions';
 import { DartMessenger } from './DartMessenger';
 import { CameraProperties } from './CameraProperties';
@@ -313,12 +312,9 @@ export class CameraApiImpl extends CameraApi {
   private currentJpegQuality: number | null = null;
   private currentImageFileFormat: PlatformImageFileFormat = PlatformImageFileFormat.jpeg;
   // Zero-shutter-lag request state (see Camera.zeroShutterLagRequested); cached here so it
-  // can be replayed onto Camera instances recreated by camera switching. On pre-API 21
-  // runtimes the gate short-circuit below never records the request, so the replay stays
-  // silent instead of triggering a doomed symbol access on every camera switch.
+  // can be replayed onto Camera instances recreated by camera switching. Only an explicit
+  // request records the flag; sessions that never toggled ZSL must stay untouched.
   private zeroShutterLagRequested: boolean = false;
-  // ZSL API version gate; injectable so tests can fake pre-API 21 runtimes.
-  private zslGate: ZslVersionGate = new DeviceZslVersionGate();
   private cameraIdPositionMap: Map<string, camera.CameraPosition> = new Map();
   private isSwitchingCamera: boolean = false;
   // Deferred preview restart fired by stopImageStream (un-awaited); the camera
@@ -335,8 +331,7 @@ export class CameraApiImpl extends CameraApi {
   private _disposeTimerId: number = -1;
   private static readonly DISPOSE_GRACE_MS: number = 800;
 
-  constructor(ability: UIAbility, binaryMessenger: BinaryMessenger, textureRegistry: TextureRegistry,
-    zslGate?: ZslVersionGate) {
+  constructor(ability: UIAbility, binaryMessenger: BinaryMessenger, textureRegistry: TextureRegistry) {
     super();
     this.ability = ability;
     this.context = ability.context;
@@ -344,11 +339,6 @@ export class CameraApiImpl extends CameraApi {
     this.textureRegistry = textureRegistry;
     this.imageStreamChannel = new EventChannel(binaryMessenger, 'plugins.flutter.io/camera_ohos/imageStream');
     this.cameraPermissions = new CameraPermissions();
-    // ZSL gate injection: the default production gate reads sdkApiVersion once; tests
-    // inject a fake gate to simulate pre-API 21 runtimes without a real low-API device.
-    if (zslGate) {
-      this.zslGate = zslGate;
-    }
 
     // Ensure the status is correctly initialized.
     this.curStatus = STATUS.DEFAULT;
@@ -1038,12 +1028,9 @@ export class CameraApiImpl extends CameraApi {
           reject(new FlutterError('CAMERA_NOT_INITIALIZED', 'Camera not initialized', 'Camera not initialized', ''));
           return;
         }
-        // Pre-API 21 runtimes: report success without recording the request, so the
-        // camera-switch replay stays silent (the gate makes the feature a no-op anyway).
-        if (!this.zslGate.isVersionSupported()) {
-          resolve();
-          return;
-        }
+        // Every API level records the request and forwards to Camera; the toggle
+        // only selects the delivery mode, so there is no version-dependent
+        // behavior left to short-circuit.
         this.zeroShutterLagRequested = enabled;
         const methodResult: CameraMethodResult = {
           success: (value: Any) => {
@@ -1070,11 +1057,6 @@ export class CameraApiImpl extends CameraApi {
       if (this.camera == null) {
         result.error(new FlutterError('CAMERA_NOT_INITIALIZED', 'Camera not initialized', 'Camera not initialized',
             ''));
-        return;
-      }
-      // Pre-API 21 runtimes: false without touching the camera delegate.
-      if (!this.zslGate.isVersionSupported()) {
-        result.success(false);
         return;
       }
       result.success(this.camera.isZeroShutterLagSupported());
@@ -1364,10 +1346,9 @@ export class CameraApiImpl extends CameraApi {
       this.camera.setJpegImageQuality(methodResult, this.currentJpegQuality);
     }
     // Replay only when the user explicitly requested ZSL; default-off devices must stay
-    // untouched (same explicit-request rationale as currentJpegQuality above). The gate
-    // check is belt-and-braces: pre-API 21 runtimes never record the request (short
-    // circuit in setZeroShutterLagEnabled), so the replay condition is false there.
-    if (this.zeroShutterLagRequested && this.zslGate.isVersionSupported()) {
+    // untouched (same explicit-request rationale as currentJpegQuality above). The flag
+    // alone is sufficient: ZSL is a plain delivery-mode toggle with no version gate.
+    if (this.zeroShutterLagRequested) {
       this.camera.setZeroShutterLagEnabled(methodResult, true);
     }
   }
