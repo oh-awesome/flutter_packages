@@ -54,6 +54,12 @@
   high temperature with the balanced delivery mode) no longer consume the
   in-flight takePicture result, so those shots no longer fail and the real
   image delivered right after is no longer dropped.
+  Fixed locked-capture-orientation photos being rotated 90 degrees:
+  `getPhotoRotation` expects a pure UI-relative degree (the system
+  compensates the camera lens angle internally), so the locked path now maps
+  the locked orientation directly (portraitUp=0/landscapeLeft=90/
+  portraitDown=180/landscapeRight=270) instead of re-adding the sensor
+  orientation.
 
 ## camera-0.12.0+2-ohos-1.0.0 - 2026.08
 
