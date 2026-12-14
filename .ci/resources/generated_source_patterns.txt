@@ -1,0 +1,9 @@
+# Generated Dart source patterns -- single source of truth for coverage
+# filtering, shared by collect_packages_unit_dashboard.py (_is_generated_source)
+# and run_parallel_shards.sh (merged-lcov awk filter). Each non-comment line is
+# a regex matched against the lowercased, slash-normalized source path. Edit
+# here only; both readers pick it up so the dashboard percentages and the HTML
+# report cannot drift.
+\.g\.dart$
+\.freezed\.dart$
+/generated/

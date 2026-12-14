@@ -589,11 +589,52 @@ def scan_plugin_lcov_files(repo_root, round_start=None):
     return found
 
 
+GENERATED_SOURCE_PATTERNS_FILE = (
+    FLUTTER_ROOT / '.ci' / 'resources' / 'generated_source_patterns.txt')
+
+
+def _load_generated_patterns():
+    """Regex rules from the shared patterns file (also read by the awk filter
+    in run_parallel_shards.sh). Missing file -> no rules, matching the awk
+    behavior, so the two readers never diverge."""
+    try:
+        lines = GENERATED_SOURCE_PATTERNS_FILE.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    rules = []
+    for line in lines:
+        rule = line.split('#', 1)[0].strip()
+        if rule:
+            rules.append(rule)
+    return rules
+
+
+_GENERATED_SOURCE_PATTERNS = _load_generated_patterns()
+
+
+def _is_generated_source(sf):
+    """True for code-generated Dart sources excluded from coverage.
+
+    pigeon / json_serializable / freezed emit *.g.dart / *.freezed.dart
+    boilerplate that is not hand-written and rarely unit-tested; counting it
+    would drag the plugin's coverage down and misrepresent the source quality.
+
+    Rules come from .ci/resources/generated_source_patterns.txt, the single
+    source shared with the merged-lcov awk filter in run_parallel_shards.sh,
+    so the dashboard percentages and the HTML report cannot drift.
+    """
+    low = sf.lower().replace('\\', '/')
+    return any(re.search(p, low) for p in _GENERATED_SOURCE_PATTERNS)
+
+
 def parse_lcov_file(path):
     """Parse one lcov tracefile into (hit, total) per coverage dimension.
 
     Returns {'branch': (hit, total), 'line': (hit, total),
              'function': (hit, total)}.
+
+    Generated sources (.g.dart / .freezed.dart) are excluded so coverage
+    reflects the hand-written plugin code, not untested boilerplate.
 
     - BRDA: unique (SF, line, block, branch) records; a branch is hit when
       ANY record reports taken > 0 ('-' = not taken), matching the merged
@@ -612,6 +653,7 @@ def parse_lcov_file(path):
     fnf_total = fnh_total = 0
     has_fn_summary = False
     sf = ''
+    skip_file = False
     try:
         fh = open(path, encoding='utf-8', errors='replace')
     except OSError:
@@ -621,6 +663,9 @@ def parse_lcov_file(path):
             line = line.strip()
             if line.startswith('SF:'):
                 sf = line[3:]
+                skip_file = _is_generated_source(sf)
+            elif skip_file:
+                continue
             elif line.startswith('BRDA:'):
                 parts = line[5:].split(',')
                 if len(parts) < 4:
