@@ -634,7 +634,7 @@ export class Camera implements CameraCaptureStateListener {
     const lockedOrientation = sensorOrientationFeature.getLockedCaptureOrientation();
     if (lockedOrientation !== null) {
       const deviceOrientationManager = sensorOrientationFeature.getDeviceOrientationManager();
-      const rotationDegree = deviceOrientationManager.getPhotoOrientation(lockedOrientation) as number;
+      const rotationDegree = deviceOrientationManager.getCaptureRotationDegree(lockedOrientation);
       this.photoRotation = this.photoOutPut?.getPhotoRotation(rotationDegree);
     } else {
       const deviceDegree: number = await this.getDeviceDegree();
