@@ -50,10 +50,10 @@ class DriveExamplesCommand extends PackageLoopingCommand {
     );
     argParser.addOption(
       kDeviceIdOption,
-      help: 
-          'Specifies the device ID to run tests on. '
-          'If not provided, the first available device for the selected '
-          'platform will be used automatically.'
+      help:
+          'Specifies the device ID to run OHOS tests on. '
+          'If not provided, the first available OHOS device will be used '
+          'automatically. Currently only used for the OHOS platform.',
     );
   }
 
@@ -150,15 +150,15 @@ class DriveExamplesCommand extends PackageLoopingCommand {
     if (getBoolArg(platformOhos)) {
       if (explicitDeviceId != null && explicitDeviceId.isNotEmpty) {
         ohosDevice = explicitDeviceId;
-    } else {
-      final List<String> devices = await _getDevicesForPlatform('ohos');
-      if (devices.isEmpty) {
-        printError('No OHOS devices available');
-        throw ToolExit(_exitNoAvailableDevice);
+      } else {
+        final List<String> devices = await _getDevicesForPlatform('ohos');
+        if (devices.isEmpty) {
+          printError('No OHOS devices available');
+          throw ToolExit(_exitNoAvailableDevice);
+        }
+        ohosDevice = devices.first;
       }
-      ohosDevice = devices.first;
     }
-}
 
     final bool useWasm = getBoolArg(kWebWasmFlag);
     final bool hasPlatformWeb = getBoolArg(platformWeb);

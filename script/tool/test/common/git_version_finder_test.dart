@@ -60,7 +60,7 @@ void main() {
       gitDir.runCommand(<String>[
         'merge-base',
         '--fork-point',
-        'main',
+        'FETCH_HEAD',
         'HEAD',
       ], throwOnError: false),
     );
