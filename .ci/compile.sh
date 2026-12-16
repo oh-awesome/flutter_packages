@@ -4,8 +4,8 @@
 # found in the LICENSE_HW file.
 #
 # USE IN CI
-# compileCMD：sh ./third_party/flutter_packages/.ci/compile.sh
-# testCMD：   sh ./third_party/flutter_packages/.ci/compile.sh test
+# compileCMD: sh ./third_party/flutter_packages/.ci/compile.sh
+# testCMD:   sh ./third_party/flutter_packages/.ci/compile.sh test
 
 # Get script directory. Uses $0 (not BASH_SOURCE): the platform invokes
 # this entry via `sh compile.sh`, where BASH_SOURCE is unavailable.

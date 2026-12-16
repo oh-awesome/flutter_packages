@@ -12,7 +12,7 @@ work_dir_levels: 2
 # Note: runIf is supported by runner.py but no step currently uses it
 # (mechanism reserved); incremental scope is handled by the scripts via
 # PR_FILE_PATHS / daily_packages.
-target_branch: oh-3.44.9-dev
+target_branch: oh-3.47.7-dev
 
 # Daily build package list: when PR_FILE_PATHS is not set (daily builds),
 # scripts fall back to this list instead of "changed packages".
@@ -91,7 +91,7 @@ preparation_steps:
   - name: Prepare Flutter
     script: .ci/scripts/clone_project.sh
     description: Prepare Flutter project and sync to target branch
-    args: ["https://gitcode.com/CPF-Flutter/flutter_flutter.git", "oh-3.47.7-dev"]
+    args: ["https://gitcode.com/CPF-Flutter/flutter_flutter.git", "oh-3.47.9-dev"]
     required: true
 
   - name: Prepare Packages

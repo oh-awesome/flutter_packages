@@ -65,7 +65,7 @@
         "frameworkVersion": {
           "type": "string",
           "minLength": 1,
-          "description": "框架版本号，如 3.24.5、0.76.5、2.0.21。插件级记录可用 {分支}/{插件名}（如 oh-3.44.9-dev/camera_ohos）使每个插件成为看板一个独立版本行。"
+          "description": "框架版本号，如 3.24.5、0.76.5、2.0.21。插件级记录可用 {分支}/{插件名}（如 oh-3.47.7-dev/camera_ohos）使每个插件成为看板一个独立版本行。"
         },
         "targetPlatform": {
           "type": "string",

@@ -108,7 +108,7 @@ mkdir -p "$RESOURCE_DIR"
 
 # --- Config files -------------------------------------------------------------
 
-base_branch="${TARGET_BRANCH:-oh-3.44.9-dev}"
+base_branch="${TARGET_BRANCH:-oh-3.47.7-dev}"
 echo "$base_branch" > "$RESOURCE_DIR/packages.base_branch"
 
 flutter_version=""
