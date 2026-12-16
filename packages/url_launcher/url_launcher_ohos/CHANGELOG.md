@@ -1,8 +1,11 @@
-## url_launcher_v6.3.3-ohos-1.0.0-2026.11
+## url_launcher_v6.3.3-ohos-1.0.0-2026.12
 
 ### Added
 * Add integration tests ([#1802](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1802)).
 * Support Flutter 3.47 ([#1789](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1789)).
+
+### Fixed
+- Fixed the issue that `launchUrl` failed with `PlatformException(channel-error)` in a sub engine not attached to a `FlutterAbility`. The fix registers the Pigeon channels in `onAttachedToEngine` and resolves the `UIAbilityContext` needed by `startAbility()` at launch time (the engine's own Ability first, otherwise the most recently attached one; `NO_ABILITY` if none is available) ([#1904](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1904)).
 
 ## url_launcher_v6.3.2-ohos-1.0.2-2026.8
 

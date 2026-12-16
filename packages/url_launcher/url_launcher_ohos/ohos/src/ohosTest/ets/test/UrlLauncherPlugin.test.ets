@@ -104,12 +104,10 @@ function activeChannelCount(m: FakeBinaryMessenger): number {
 /**
  * UrlLauncherPlugin.ets unit tests (full lifecycle paths, fake bindings injected)
  *
- * Source semantics:
- * - onAttachedToEngine: only stores the binding; registration happens only if urlLauncherApi
- *   already exists (Ability attached first)
- * - onAttachedToAbility: creates the api and calls setup (if the engine has not arrived,
- *   messenger is null → setup is a no-op)
- * - onDetachedFromAbility / onDetachedFromEngine: setup(messenger, null) deregisters the 4 channels
+ * Behavior of the class under test:
+ * - onAttachedToEngine: creates the api and registers the 4 channels, whether or not an Ability ever arrives
+ * - onAttachedToAbility: registers the Ability and injects its context into the api
+ * - onDetachedFromAbility only releases the context; onDetachedFromEngine deregisters the 4 channels
  */
 export default function urlLauncherPluginTest() {
   describe('UrlLauncherPluginTest', () => {
@@ -139,51 +137,51 @@ export default function urlLauncherPluginTest() {
 
     // ---------- Lifecycle: engine first, ability later ----------
     it('attachEngine_then_attachAbility_registers_channels', 0, () => {
-      // Engine arrives alone: api is null, no channels registered
+      // Engine arrives alone: the 4 channels are already registered, no Ability needed
       plugin.onAttachedToEngine(engineBinding as ESObject);
-      expect(activeChannelCount(messenger)).assertEqual(0);
-      // Ability arrives: creates the api and calls setup → 4 channels active
+      expect(activeChannelCount(messenger)).assertEqual(4);
+      // Ability arrives: its context is injected into the api
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
-      // Teardown
+      // Ability detaches: the channels are not unregistered
       plugin.onDetachedFromAbility();
-      expect(activeChannelCount(messenger)).assertEqual(0);
+      expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
     });
 
-    it('detachAbility_deregisters_channels', 0, () => {
+    it('detachAbility_keeps_channels_registered', 0, () => {
       plugin.onAttachedToEngine(engineBinding as ESObject);
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
-      expect(activeChannelCount(messenger)).assertEqual(0);
+      expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromEngine(engineBinding as ESObject);
     });
 
-    // ---------- Lifecycle: ability first, engine later (deferred setup) ----------
+    // ---------- Lifecycle: ability first, engine later; re-attach after detach ----------
     it('attachAbility_before_engine_defers_setup', 0, () => {
-      // Ability arrives first: pluginBinding is null → setup(null, api) is a no-op
+      // Ability arrives first: there is no messenger yet, so nothing is registered (only the context is injected)
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
-      // Engine arrives: the api already exists → the 4 channels are registered retroactively
+      // Engine arrives: the 4 channels are registered right away
       plugin.onAttachedToEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
       plugin.onDetachedFromEngine(engineBinding as ESObject);
     });
 
-    it('reattachEngine_after_detach_needs_ability_to_reregister', 0, () => {
+    it('reattachEngine_after_detach_registers_channels', 0, () => {
       plugin.onAttachedToEngine(engineBinding as ESObject);
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
-      // Detach the engine: deregisters and nulls api/binding
+      // Engine detaches: the channels are unregistered and api/binding are cleared
       plugin.onDetachedFromEngine(engineBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(0);
-      // Re-attach the engine: api is null, nothing registered
+      // Engine re-attached: the 4 channels are registered again, no Ability needed
       plugin.onAttachedToEngine(engineBinding as ESObject);
-      expect(activeChannelCount(messenger)).assertEqual(0);
-      // Only after re-attaching the Ability are the 4 channels restored
+      expect(activeChannelCount(messenger)).assertEqual(4);
+      // Re-attaching the Ability only injects its context again; the channels stay at 4
       plugin.onAttachedToAbility(abilityBinding as ESObject);
       expect(activeChannelCount(messenger)).assertEqual(4);
       plugin.onDetachedFromAbility();
