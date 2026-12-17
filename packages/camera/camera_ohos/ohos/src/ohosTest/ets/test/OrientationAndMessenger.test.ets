@@ -21,8 +21,10 @@ import { describe, it, expect } from '@ohos/hypium';
 import { DartMessenger } from '../../../main/ets/io/flutter/plugins/camera/DartMessenger';
 import { DeviceOrientationManager } from
   '../../../main/ets/io/flutter/plugins/camera/features/sensororientation/DeviceOrientationManager';
-import { BinaryMessenger, BinaryReply, TaskQueue, TaskQueueOptions } from
+import { BinaryMessageHandler, BinaryMessenger, BinaryReply, TaskQueue, TaskQueueOptions } from
   '@ohos/flutter_ohos/src/main/ets/plugin/common/BinaryMessenger';
+import SendableBinaryMessageHandler from
+  '@ohos/flutter_ohos/src/main/ets/plugin/common/SendableBinaryMessageHandler';
 import { DeviceOrientation } from
   '@ohos/flutter_ohos/src/main/ets/embedding/engine/systemchannels/PlatformChannel';
 import Ability from '@ohos.app.ability.Ability';
@@ -39,6 +41,10 @@ class EmptyBinaryMessenger implements BinaryMessenger {
 
   makeBackgroundTaskQueue(_options?: TaskQueueOptions): TaskQueue {
     return new EmptyTaskQueue();
+  }
+
+  setMessageHandler(_channel: String, _handler: BinaryMessageHandler | SendableBinaryMessageHandler | null,
+    _taskQueue?: TaskQueue, ..._args: Object[]): void {
   }
 }
 
