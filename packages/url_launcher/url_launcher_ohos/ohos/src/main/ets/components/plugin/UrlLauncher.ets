@@ -52,10 +52,21 @@ export class UrlLauncher implements UrlLauncherApi {
   static MMS_ENTITIES = 'entity.system.home';
   static SMS_QUERY_BODY_REGEX: RegExp = /(?:^|&)body=([^&]*)/;
 
-  private context: common.UIAbilityContext;
+  // Nullable: the Ability may not be attached yet when the Engine attaches (a sub engine never
+  // gets one), so the context is resolved at launch time.
+  private context: common.UIAbilityContext | null;
+  // Context source used when this engine has no Ability of its own. Injected by the plugin; it
+  // returns the most recently attached Ability that is still attached.
+  private fallbackContextProvider: (() => common.UIAbilityContext | null) | null;
 
-  constructor(ctx: common.UIAbilityContext) {
+  constructor(ctx: common.UIAbilityContext | null,
+    fallbackContextProvider: (() => common.UIAbilityContext | null) | null = null) {
     this.context = ctx;
+    this.fallbackContextProvider = fallbackContextProvider;
+  }
+
+  setAbilityContext(context: common.UIAbilityContext | null): void {
+    this.context = context;
   }
 
   canLaunchUrl(url: string): boolean {
@@ -183,8 +194,9 @@ export class UrlLauncher implements UrlLauncherApi {
     Log.i(TAG, 'jumpToMms want: %s', JSON.stringify(params));
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      await this.context.startAbility(str);
+      await context.startAbility(str);
       Log.i(TAG, 'jumpToMms success.');
       return true;
     } catch (err) {
@@ -227,7 +239,8 @@ export class UrlLauncher implements UrlLauncherApi {
   // Only sandbox paths are supported
   async launchFile(url: string): Promise<boolean> {
     let fileName = url.substring(url.lastIndexOf('/') + 1);
-    let filePath = this.context.filesDir + '/' + fileName;
+    let context: common.UIAbilityContext = this.ensureContext();
+    let filePath = context.filesDir + '/' + fileName;
     // Convert the sandbox path to a uri (getUriFromPath throws a synchronous
     // 401 parameter error when the path is invalid)
     let uriFromPath: string;
@@ -247,7 +260,7 @@ export class UrlLauncher implements UrlLauncherApi {
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
     try {
-      await this.context.startAbility(want);
+      await context.startAbility(want);
       Log.i(TAG, 'launchFile startAbility succeeded.');
       return true;
     } catch (err) {
@@ -277,8 +290,9 @@ export class UrlLauncher implements UrlLauncherApi {
     }
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      await this.context.startAbility(want);
+      await context.startAbility(want);
       Log.i(TAG, 'launchWeb success.');
       return true;
     } catch (err) {
@@ -303,8 +317,9 @@ export class UrlLauncher implements UrlLauncherApi {
     }
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      await this.context.startAbility(want);
+      await context.startAbility(want);
       Log.i(TAG, 'launchMail success.');
       return true;
     } catch (err) {
@@ -331,8 +346,9 @@ export class UrlLauncher implements UrlLauncherApi {
     };
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      await this.context.startAbility(want);
+      await context.startAbility(want);
       Log.i(TAG, 'launchAppGallery success.');
       return true;
     } catch (err) {
@@ -352,8 +368,9 @@ export class UrlLauncher implements UrlLauncherApi {
     }
     // await the startAbility() promise; errors propagate the concrete error code
     // to the Flutter layer via FlutterError
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      await this.context.startAbility(want);
+      await context.startAbility(want);
       Log.i(TAG, 'launchOther success.');
       return true;
     } catch (err) {
@@ -375,11 +392,20 @@ export class UrlLauncher implements UrlLauncherApi {
     return url.replace(prefix, '');
   }
 
-  private ensureContext(): void {
-    if (this.context === null) {
+  // Must be called outside the try block around startAbility, otherwise NO_ABILITY would be
+  // wrapped into LAUNCH_ERROR. The context of the engine's own Ability is preferred; otherwise
+  // the latest live Ability is looked up on every launch instead of being cached, so that the
+  // context of a destroyed Ability is never retained.
+  private ensureContext(): common.UIAbilityContext {
+    let context: common.UIAbilityContext | null = this.context;
+    if (context === null && this.fallbackContextProvider !== null) {
+      context = this.fallbackContextProvider();
+    }
+    if (context === null) {
       throw new FlutterError(
         'NO_ABILITY', 'Launching a URL requires a foreground ability.', null);
     }
+    return context;
   }
 
   async openUrlInWebView(url: string, options: WebViewOptions, browserOptions: BrowserOptions): Promise<boolean> {
@@ -452,7 +478,7 @@ export class UrlLauncher implements UrlLauncherApi {
     return UrlLauncherApiCodec.INSTANCE;
   }
 
-  setup(binaryMessenger: BinaryMessenger, api: UrlLauncherApi) {
+  setup(binaryMessenger: BinaryMessenger | null, api: UrlLauncherApi | null) {
     {
       if (binaryMessenger == null) {
         return;
