@@ -53,10 +53,21 @@ export class UrlLauncher implements UrlLauncherApi {
   static MMS_ENTITIES = 'entity.system.home';
   static SMS_QUERY_BODY_REGEX: RegExp = /(?:^|&)body=([^&]*)/;
 
-  private context: common.UIAbilityContext;
+  // Nullable: the Ability may not be attached yet when the Engine attaches (a sub engine never
+  // gets one), so the context is resolved at launch time.
+  private context: common.UIAbilityContext | null;
+  // Context source used when this engine has no Ability of its own. Injected by the plugin; it
+  // returns the most recently attached Ability that is still attached.
+  private fallbackContextProvider: (() => common.UIAbilityContext | null) | null;
 
-  constructor(ctx: common.UIAbilityContext) {
+  constructor(ctx: common.UIAbilityContext | null,
+    fallbackContextProvider: (() => common.UIAbilityContext | null) | null = null) {
     this.context = ctx;
+    this.fallbackContextProvider = fallbackContextProvider;
+  }
+
+  setAbilityContext(context: common.UIAbilityContext | null): void {
+    this.context = context;
   }
 
   getPermission() {
@@ -70,7 +81,7 @@ export class UrlLauncher implements UrlLauncherApi {
 
     let atManager = abilityAccessCtrl.createAtManager();
     //requestPermissionsFromUser会判断权限的授权状态来决定是否唤起弹窗
-    atManager.requestPermissionsFromUser(this.context, array).then((data) => {
+    atManager.requestPermissionsFromUser(this.ensureContext(), array).then((data) => {
       Log.d(TAG, "data type:" + typeof (data));
       Log.d(TAG, "data:" + data);
       Log.d(TAG, "data permissions:" + data.permissions);
@@ -195,7 +206,8 @@ export class UrlLauncher implements UrlLauncherApi {
       ]
     };
     Log.i(TAG, 'jumpToMms want: %s', JSON.stringify(params));
-    this.context.startAbility(str).then(() => {
+    let context: common.UIAbilityContext = this.ensureContext();
+    context.startAbility(str).then(() => {
       Log.i(TAG, 'jumpToMms success.');
     }).catch((error: ESObject) => {
       Log.e(TAG, 'jumpToMms failed: %s', JSON.stringify(error));
@@ -223,7 +235,8 @@ export class UrlLauncher implements UrlLauncherApi {
   launchFile(url: string): boolean {
     let fileUrl = this.parseUrl(url, UrlLauncher.LAUNCH_TYPE_FILE + '://');
     let fileName = url.substring(url.lastIndexOf('/') + 1);
-    let filePath = this.context.filesDir + '/' + fileName;
+    let context: common.UIAbilityContext = this.ensureContext();
+    let filePath = context.filesDir + '/' + fileName;
     // 将沙箱路径转换为uri
     let uriFromPath = fileuri.getUriFromPath(filePath);
     Log.d(TAG, 'launchFile:' + fileUrl + '  uriFromPath:' + uriFromPath);
@@ -233,7 +246,7 @@ export class UrlLauncher implements UrlLauncherApi {
       action: 'ohos.want.action.viewData',
       uri: uriFromPath,
     }
-    this.context.startAbility(want)
+    context.startAbility(want)
       .then(() => {
         Log.i(TAG, 'Invoke getCurrentBundleStats succeeded.');
       })
@@ -257,8 +270,9 @@ export class UrlLauncher implements UrlLauncherApi {
       entities: ['entity.system.browsable'],
       action: 'ohos.want.action.viewData',
     }
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      this.context.startAbility(want)
+      context.startAbility(want)
     } catch (e) {
       Log.e(TAG, 'launchWeb failed. err:' + JSON.stringify(e))
       return false
@@ -272,8 +286,9 @@ export class UrlLauncher implements UrlLauncherApi {
       uri: mailAddress,
       action: 'ohos.want.action.sendToData',
     }
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      this.context.startAbility(want)
+      context.startAbility(want)
     } catch (e) {
       Log.e(TAG, 'launchMail failed. err:' + JSON.stringify(e))
       return false
@@ -294,8 +309,9 @@ export class UrlLauncher implements UrlLauncherApi {
       'action': 'ohos.want.action.appdetail',
       'uri': url,
     };
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      this.context.startAbility(want)
+      context.startAbility(want)
     } catch (e) {
       Log.e(TAG, 'launchAppGallery failed. err:' + JSON.stringify(e))
       return false
@@ -307,8 +323,9 @@ export class UrlLauncher implements UrlLauncherApi {
     let want: Want = {
       uri: url,
     }
+    let context: common.UIAbilityContext = this.ensureContext();
     try {
-      this.context.startAbility(want)
+      context.startAbility(want)
     } catch (e) {
       Log.e(TAG, 'launchOther failed. err:' + JSON.stringify(e))
       return false
@@ -323,11 +340,16 @@ export class UrlLauncher implements UrlLauncherApi {
     return url.replace(prefix, '');
   }
 
-  private ensureContext(): void {
-    if (this.context == null) {
+  private ensureContext(): common.UIAbilityContext {
+    let context: common.UIAbilityContext | null = this.context;
+    if (context === null && this.fallbackContextProvider !== null) {
+      context = this.fallbackContextProvider();
+    }
+    if (context === null) {
       throw new FlutterError(
         "NO_ACTIVITY", "Launching a URL requires a foreground activity.", null);
     }
+    return context;
   }
 
   openUrlInWebView(url: string, options: WebViewOptions, browserOptions: BrowserOptions): boolean {
@@ -375,7 +397,7 @@ export class UrlLauncher implements UrlLauncherApi {
     return UrlLauncherApiCodec.INSTANCE;
   }
 
-  setup(binaryMessenger: BinaryMessenger, api: UrlLauncherApi) {
+  setup(binaryMessenger: BinaryMessenger | null, api: UrlLauncherApi | null) {
     {
       if (binaryMessenger == null) {
         return;
