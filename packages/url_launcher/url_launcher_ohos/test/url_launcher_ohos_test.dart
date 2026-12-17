@@ -367,42 +367,37 @@ void main() {
           true);
     });
 
-     // OHOS not supported,`UrlLauncherOhos`未重写`supportsMode()`，使用 `UrlLauncherPlatform` 的默认实现，仅对 `platformDefault` 返回 true，其他所有模式返回 fals
-    test(skip: true, 'returns true for external application', () async {
+    test('returns true for external application', () async {
       final UrlLauncherOhos launcher = UrlLauncherOhos(api: api);
       expect(
           await launcher.supportsMode(PreferredLaunchMode.externalApplication),
           true);
     });
 
-    // OHOS not supported,`UrlLauncherOhos`未重写`supportsMode()`，使用 `UrlLauncherPlatform` 的默认实现，仅对 `platformDefault` 返回 true，其他所有模式返回 fals
-    test(skip: true, 'returns true for in app web view', () async {
+    test('returns true for in app web view', () async {
       final UrlLauncherOhos launcher = UrlLauncherOhos(api: api);
       expect(
           await launcher.supportsMode(PreferredLaunchMode.inAppWebView), true);
     });
 
-    // OHOS not supported,`UrlLauncherOhos`未重写`supportsMode()`，使用 `UrlLauncherPlatform` 的默认实现，仅对 `platformDefault` 返回 true，其他所有模式返回 fals
-    test(skip: true, 'returns true for in app browser view when available', () async {
+    // OHOS has no Custom Tabs: `launchUrl` opens the in-app WebView for
+    // `inAppBrowserView` (passing `BrowserOptions`), so the mode is always supported.
+    test('returns true for in app browser view', () async {
       final UrlLauncherOhos launcher = UrlLauncherOhos(api: api);
-      // api.hasCustomTabSupport = true; // OHOS not supported
       expect(await launcher.supportsMode(PreferredLaunchMode.inAppBrowserView),
           true);
-    });
-
-    test('returns false for in app browser view when not available', () async {
-      final UrlLauncherOhos launcher = UrlLauncherOhos(api: api);
-      // api.hasCustomTabSupport = false; // OHOS not supported
-      expect(await launcher.supportsMode(PreferredLaunchMode.inAppBrowserView),
-          false);
     });
   });
 
   group('supportsCloseForMode', () {
-    test('returns true for in app web view', () async {
+    test('returns true for in app web view and browser view', () async {
       final UrlLauncherOhos launcher = UrlLauncherOhos(api: api);
       expect(
           await launcher.supportsCloseForMode(PreferredLaunchMode.inAppWebView),
+          true);
+      expect(
+          await launcher
+              .supportsCloseForMode(PreferredLaunchMode.inAppBrowserView),
           true);
     });
 
@@ -415,10 +410,6 @@ void main() {
       expect(
           await launcher.supportsCloseForMode(
               PreferredLaunchMode.externalNonBrowserApplication),
-          false);
-      expect(
-          await launcher
-              .supportsCloseForMode(PreferredLaunchMode.inAppBrowserView),
           false);
     });
   });
@@ -461,7 +452,8 @@ class _FakeUrlLauncherApi implements UrlLauncherApi {
   }
 
   @override
-  Future<bool> openUrlInWebView(String url, WebViewOptions options) async {
+  Future<bool> openUrlInWebView(
+      String url, WebViewOptions options, BrowserOptions browserOptions) async {
     passedWebViewOptions = options;
     usedWebView = true;
     return _launch(url);

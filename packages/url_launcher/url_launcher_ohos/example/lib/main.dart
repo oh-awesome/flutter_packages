@@ -18,10 +18,45 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+
+const MethodChannel _multiEngineChannel =
+    MethodChannel('url_launcher_example/multi_engine');
+
+const MethodChannel _subEngineChannel =
+    MethodChannel('url_launcher_example/sub_engine');
 
 void main() {
   runApp(const MyApp());
+}
+
+@pragma('vm:entry-point')
+void subEngineMain() {
+  WidgetsFlutterBinding.ensureInitialized();
+  _subEngineTest();
+}
+
+Future<void> _subEngineTest() async {
+  const url = 'https://www.openharmony.cn';
+  final UrlLauncherPlatform launcher = UrlLauncherPlatform.instance;
+  String result;
+  try {
+    // The host registers the plugins of this engine after starting it, so wait
+    // for its reply before using url_launcher.
+    await _subEngineChannel.invokeMethod<void>('ready');
+    final bool canLaunch = await launcher.canLaunch(url);
+    final bool launched = canLaunch &&
+        await launcher.launchUrl(
+          url,
+          const LaunchOptions(mode: PreferredLaunchMode.externalApplication),
+        );
+    result = 'canLaunchUrl=$canLaunch launchUrl=$launched';
+  } catch (e) {
+    result = '$e';
+  }
+  await _subEngineChannel.invokeMethod<void>('result', result);
 }
 
 class MyApp extends StatelessWidget {
@@ -53,6 +88,7 @@ class _MyHomePageState extends State<MyHomePage> {
   Future<void>? _launched;
   String _phone = '';
   String? _launchAppGalleryLog = null;
+  String? _subEngineResult;
   Map<PreferredLaunchMode, bool> _supportsModeResults = {};
   Map<PreferredLaunchMode, bool> _supportsCloseForModeResults = {};
 
@@ -143,6 +179,27 @@ class _MyHomePageState extends State<MyHomePage> {
     )) {
       throw Exception('Could not launch $url');
     }
+  }
+
+  Future<void> _runSubEngineTest() async {
+    setState(() {
+      _subEngineResult = 'running...';
+    });
+    String? result;
+    try {
+      result = await _multiEngineChannel.invokeMethod<String>('run');
+    } on MissingPluginException {
+      result = 'The sub-engine test needs the OHOS host (EntryAbility.ets)';
+    } on PlatformException catch (e) {
+      result = 'Sub-engine test failed: ${e.code} ${e.message}';
+    }
+    // The test opens the browser, so the page may have been disposed meanwhile.
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _subEngineResult = result;
+    });
   }
 
   Widget _launchStatus(BuildContext context, AsyncSnapshot<void> snapshot) {
@@ -351,6 +408,21 @@ class _MyHomePageState extends State<MyHomePage> {
                     '${_modeName(entry.key)}: ${entry.value ? "Can close" : "Cannot close"}')),
               const Padding(padding: EdgeInsets.all(16.0)),
               FutureBuilder<void>(future: _launched, builder: _launchStatus),
+              const Divider(),
+              const Text(
+                'multi-engine',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              // Runs canLaunchUrl + launchUrl in the headless sub engine
+              // (subEngineMain above) and shows the result that it reported
+              // through the host.
+              ElevatedButton(
+                onPressed: _runSubEngineTest,
+                child: const Text('run sub-engine test'),
+              ),
+              if (_subEngineResult?.isNotEmpty ?? false)
+                Text(_subEngineResult!),
+              const Padding(padding: EdgeInsets.all(16.0)),
             ],
           ),
         ],
