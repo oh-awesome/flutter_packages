@@ -369,6 +369,36 @@ def read_compile_build_window(log_dir, notes):
     return start, end
 
 
+def read_compile_build_windows(log_dir, notes):
+    """Per-plugin compile build windows {plugin: (start, end)}.
+
+    build_hap_for_changed_packages.py writes compile_build_windows.json around
+    each plugin's HAP build so every compile record reports its own packaging
+    duration. Returns {} when absent/malformed; the collector then falls back to
+    the whole-round window (read_compile_build_window).
+    """
+    marker = Path(log_dir) / 'compile_build_windows.json'
+    try:
+        data = json.loads(marker.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    windows = {}
+    if isinstance(data, dict):
+        for plugin, win in data.items():
+            if not isinstance(win, dict):
+                continue
+            try:
+                start, end = int(win['start']), int(win['end'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if end >= start:
+                windows[plugin] = (start, end)
+    if windows:
+        notes.append('info: per-plugin compile build windows read for %d '
+                     'plugin(s) from %s' % (len(windows), marker))
+    return windows
+
+
 def collect_round(files):
     """Aggregate per-file stats into round totals + per-shard stats."""
     shards = OrderedDict()
@@ -777,6 +807,47 @@ def _combined_unit_coverage_fields(basic):
     return fields
 
 
+# Legacy libboard display keys read by Framework_Dashboard transform.js
+# (flutterRoundOf -> coverage). The stock rounds view renders only these keys,
+# so they must carry the COMBINED dart+arkts unit-test coverage for the panel to
+# show the merged value instead of Dart alone. Key names are the legacy dashboard
+# contract (renaming them needs a dashboard change); the label/description state
+# the merged scope. Per-language values stay in the type blocks and the
+# dart*/arkts* customFields.
+_LEGACY_COVERAGE_KEYS = (
+    'dartBranchCoverage', 'dartBranchCoverageDetail', 'dartCoverageStatus')
+
+
+def _legacy_display_coverage_fields(basic):
+    """Combined dart+arkts branch coverage under the legacy display keys.
+
+    Recomputed on every merge; returns [] when neither language carries branch
+    data (the keys are then dropped, never a fabricated 0).
+    """
+    blocks = [basic.get(k) for k in ('dartTestInfo', 'arktsTestInfo')]
+    blocks = [b for b in blocks if isinstance(b, dict)]
+    hit = sum(_coverage_count(b.get('branchHit', 0)) for b in blocks)
+    total = sum(_coverage_count(b.get('branchTotal', 0)) for b in blocks)
+    if total <= 0:
+        return []
+    return [
+        {'key': 'dartBranchCoverage', 'label': 'Unit Test Branch Coverage',
+         'valueType': 'number', 'value': round(hit / total * 100, 2),
+         'unit': '%',
+         'description': 'Combined Dart + ArkTS unit-test branch coverage '
+                        '(summed hit/total); legacy display key read by libboard'},
+        {'key': 'dartBranchCoverageDetail',
+         'label': 'Unit Test Branch Coverage Detail',
+         'valueType': 'string', 'value': '%d/%d' % (hit, total),
+         'description': 'Covered/total branch outcomes summed across '
+                        'Dart + ArkTS'},
+        {'key': 'dartCoverageStatus', 'label': 'Unit Test Coverage Status',
+         'valueType': 'string', 'value': 'complete',
+         'description': 'Combined Dart + ArkTS unit-test branch coverage '
+                        'present'},
+    ]
+
+
 def _plugin_coverage_fields(lcov_path):
     """Coverage fields of one plugin's dartTestInfo from its shard lcov.
 
@@ -1015,7 +1086,7 @@ def _plugin_duration(shard, round_duration):
 
 
 def build_plugin_records(shards, ctx, branch, commit,
-                         hap_sizes, lcov_map, plugins):
+                         hap_sizes, lcov_map, plugins, build_windows=None):
     """One record per plugin: (records, notes).
 
     Test mode: plugins are the shard labels; each record carries the
@@ -1039,6 +1110,13 @@ def build_plugin_records(shards, ctx, branch, commit,
     for plugin in plugins:
         shard = shards.get(plugin)
         duration = _plugin_duration(shard, round_duration)
+        # Compile form: prefer this plugin's own packaging window over the
+        # whole-round window so each record shows its real build duration.
+        bi_ctx, bi_duration = ctx, round_duration
+        if build_windows and plugin in build_windows:
+            win_start, win_end = build_windows[plugin]
+            bi_ctx = dict(ctx, round_start=win_start, round_end=win_end)
+            bi_duration = max(0, win_end - win_start)
         dart_block = None
         if shard is not None:
             dart_block = _dart_test_info_block(
@@ -1058,7 +1136,7 @@ def build_plugin_records(shards, ctx, branch, commit,
             'targetPlatform': '%s (host)' % platform.system(),
             'buildMode': 'debug',
             'buildInfo': _build_info_block(
-                branch, commit, ctx, build_status, round_duration),
+                branch, commit, bi_ctx, build_status, bi_duration),
             'testInfo': _test_info_from_blocks(blocks, round_duration),
         }
         if dart_block is not None:
@@ -1525,8 +1603,10 @@ def run_compile_collect(log_dir, args, notes):
         'build_command': 'bash third_party/flutter_packages/.ci/compile.sh',
     }
     branch, commit = git_identity()
+    build_windows = read_compile_build_windows(log_dir, notes)
     records, build_notes = build_plugin_records(
-        shards, ctx, branch, commit, hap_sizes, {}, sorted(hap_sizes))
+        shards, ctx, branch, commit, hap_sizes, {}, sorted(hap_sizes),
+        build_windows=build_windows)
     notes.extend(build_notes)
     return _validate_and_emit(log_dir, ctx, records, args, notes)
 
@@ -1915,6 +1995,11 @@ def merge_record_fields(old, new):
         combined_keys = {cf['key'] for cf in combined}
         ext['customFields'] = [cf for cf in ext['customFields']
                                if cf.get('key') not in combined_keys] + combined
+    # Refresh the legacy libboard display keys to the combined dart+arkts value
+    # so the stock rounds view shows merged unit-test coverage (not Dart alone).
+    legacy = _legacy_display_coverage_fields(basic)
+    ext['customFields'] = [cf for cf in ext['customFields']
+                           if cf.get('key') not in _LEGACY_COVERAGE_KEYS] + legacy
     merged['extensionInfo'] = ext
     return merged
 
