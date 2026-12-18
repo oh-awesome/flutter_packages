@@ -5,6 +5,8 @@
 
 import os
 import sys
+import json
+import time
 import subprocess
 from pathlib import Path
 from typing import List, Tuple, Set, Optional
@@ -167,10 +169,27 @@ def main() -> int:
     script_dir = Path(__file__).parent
     Logger.step(f'Starting HAP build for {len(packages)} package(s)')
 
+    # Per-plugin build windows so the compile dashboard collector can report
+    # each plugin's own packaging duration instead of one whole-round window
+    # shared by every record. Written next to build_haps.sh's round window.
+    work_dir = script_dir.parent.parent.parent.parent
+    log_dir = work_dir / 'Archive' / 'out' / 'unit_tests_logs'
+    windows = {}
+
     success_count = 0
     for pkg in packages:
-        if build_hap_for_package(pkg, script_dir):
+        start = int(time.time())
+        ok = build_hap_for_package(pkg, script_dir)
+        windows[pkg[0]] = {'start': start, 'end': int(time.time())}
+        if ok:
             success_count += 1
+
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / 'compile_build_windows.json').write_text(
+            json.dumps(windows, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError as e:
+        Logger.warn(f'failed to write per-plugin build windows: {e}')
 
     fail_count = len(packages) - success_count
     Logger.step(f'Build complete: succeeded {success_count}, failed {fail_count}')
