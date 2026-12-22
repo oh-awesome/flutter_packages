@@ -16,8 +16,15 @@
 #                    PR mode: changed packages that have an ArkTS ohosTest
 #                    directory (either the package ohos module or an
 #                    example project).
+#   --changed-integration-test
+#                    PR mode: changed packages with Dart integration tests
+#                    and an ohos example project.
 #   --all-test       Full mode: every package with a test/ directory.
 #   --all-ohos-test  Full mode: every package with an ohosTest directory.
+#   --daily-integration-test
+#                    Daily mode: daily_packages with Dart integration tests
+#                    and an ohos example project (the integration round's
+#                    specified plugin list).
 #
 # Output: one package root (relative to repo root, e.g.
 # "packages/url_launcher/url_launcher_ohos") per line.
@@ -38,6 +45,15 @@ OHOS_TEST_TEMPLATES = [
     'ohos/src/ohosTest',
     'example/ohos/entry/src/ohosTest',
     'example/app/ohos/entry/src/ohosTest',
+]
+
+# Integration-test location templates (relative to the package root):
+# (integration_test dir, ohos example project dir) pairs. The example/app
+# layout is pigeon's; the integration round runs drive-examples against
+# these example projects.
+INTEGRATION_TEST_TEMPLATES = [
+    ('example/integration_test', 'example/ohos'),
+    ('example/app/integration_test', 'example/app/ohos'),
 ]
 
 
@@ -120,6 +136,32 @@ def has_ohos_test(pkg_root: str) -> bool:
     return False
 
 
+def has_integration_test(pkg_root: str) -> bool:
+    """Return True when the package has Dart integration tests and an ohos
+    example project (the integration round's eligibility rule, mirroring
+    the device driver's legacy checkout scan). Plugins without integration
+    tests are excluded because drive-examples reports them as failures.
+    """
+    for it_rel, ohos_rel in INTEGRATION_TEST_TEMPLATES:
+        it_dir = REPO_ROOT / pkg_root / it_rel
+        if (it_dir.is_dir() and any(it_dir.glob('*.dart'))
+                and (REPO_ROOT / pkg_root / ohos_rel).is_dir()):
+            return True
+    return False
+
+
+def is_app_facing(pkg_root: str) -> bool:
+    """App-facing federated package (packages/<name>/<name>): excluded from
+    integration runs — the plugin tool builds their fully specified
+    identifier with backslashes on Windows while --packages input uses
+    POSIX separators, so drive-examples enumerates 0 packages and
+    ghost-passes. The family's _ohos implementation package carries the
+    integration coverage.
+    """
+    parts = pkg_root.split('/')
+    return len(parts) > 2 and parts[-1] == parts[1]
+
+
 def all_packages() -> set:
     """All package roots: directories under packages/ containing a
     pubspec.yaml, up to two levels deep, excluding example dirs.
@@ -144,7 +186,9 @@ def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else '--changed-test'
 
     if mode in ('--changed', '--changed-test', '--changed-ohos-test',
-                '--daily', '--daily-test', '--daily-ohos-test'):
+                '--changed-integration-test',
+                '--daily', '--daily-test', '--daily-ohos-test',
+                '--daily-integration-test'):
         if mode.startswith('--daily'):
             packages = daily_packages()
             if not packages:
@@ -157,6 +201,9 @@ def main() -> int:
             packages = {p for p in packages if has_test_dir(p)}
         elif mode in ('--changed-ohos-test', '--daily-ohos-test'):
             packages = {p for p in packages if has_ohos_test(p)}
+        elif mode in ('--changed-integration-test', '--daily-integration-test'):
+            packages = {p for p in packages
+                        if has_integration_test(p) and not is_app_facing(p)}
     elif mode == '--all-test':
         packages = {p for p in all_packages() if has_test_dir(p)}
     elif mode == '--all-ohos-test':
