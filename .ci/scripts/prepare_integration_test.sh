@@ -61,6 +61,33 @@ prepare_integration_test() {
         log_info "No PR number (daily mode); packages.pr_no omitted"
     fi
 
+    # Daily mode: write the specified plugin list (daily_packages from
+    # .ci_ohos.yaml, filtered to packages with Dart integration tests and
+    # an ohos example) so the device driver runs the curated list instead
+    # of scanning the checkout — the same packages.list contract as the
+    # ArkTS UT round (prepare_arkts_ut.sh). PR mode omits the list: the
+    # driver derives changed packages from the PR diff. Fail closed on
+    # enumeration errors (e.g. malformed daily_packages config).
+    if [[ -z "$pr_no" && -z "${PR_FILE_PATHS:-}" ]]; then
+        local list_output
+        list_output=$(python3 "$SCRIPT_DIR/list_changed_packages.py" --daily-integration-test) || {
+            log_error "Integration plugin enumeration failed; failing closed"
+            exit 1
+        }
+        local leaves=()
+        while IFS= read -r pkg_root; do
+            [[ -n "$pkg_root" ]] && leaves+=("$(basename "$pkg_root")")
+        done <<< "$list_output"
+        if [[ ${#leaves[@]} -gt 0 ]]; then
+            printf '%s\n' "${leaves[@]}" > "$resource_dir/packages.list"
+        else
+            : > "$resource_dir/packages.list"
+        fi
+        log_info "packages.list (${#leaves[@]} plugin(s)): $(tr '\n' ' ' < "$resource_dir/packages.list")"
+    else
+        log_info "PR mode; packages.list omitted (driver uses the PR diff)"
+    fi
+
     log_info "Moving tests to archive directory"
     mkdir -p "$ARCHIVE_DIR"
     rm -rf "$ARCHIVE_DIR/tests"
