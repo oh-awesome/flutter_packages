@@ -6,8 +6,10 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
-# clone project (idempotent: an existing checkout is fetched and switched
-# to the target branch instead of failing on a bare clone)
+# clone project (idempotent: an existing checkout is fetched, switched to
+# the target branch and reset to the fetched remote tip - a plain checkout
+# of an existing local branch does not fast-forward, which would silently
+# run daily builds on stale code when the workspace is reused)
 function clone_project() {
     WORK_DIR=$(pwd)
     PROJECT_DIR="$WORK_DIR/third_party"
@@ -33,6 +35,10 @@ function clone_project() {
         }
         run_cmd "git checkout $target_branch" || {
             log_error "git checkout $target_branch failed for $project_name"
+            exit 1
+        }
+        run_cmd "git reset --hard origin/$target_branch" || {
+            log_error "git reset --hard origin/$target_branch failed for $project_name"
             exit 1
         }
     else
