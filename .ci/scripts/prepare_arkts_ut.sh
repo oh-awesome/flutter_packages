@@ -21,6 +21,8 @@
 #     packages.base_branch     flutter_packages base branch (daily checkout)
 #     packages.pr_no           PR number (when PR_URL is set; daily: absent)
 #     packages.list            plugin leaf names with an ohosTest example
+#                              (empty when none are buildable: the device
+#                              driver treats an empty list as a no-op)
 #
 # Usage: prepare_arkts_ut.sh [--all|--daily] [tests-branch]
 #   default: PR mode (changed packages with ohosTest)
@@ -70,7 +72,7 @@ done <<< "$PROJECTS_OUTPUT"
 # Only example app projects are buildable ohosTest hosts; the plugin's own
 # ohos HAR module (project_dir=ohos) has no app build infrastructure.
 BUILDABLE=()
-for entry in "${PROJECTS[@]}"; do
+for entry in ${PROJECTS[@]+"${PROJECTS[@]}"}; do
     IFS='|' read -r pkg_root project_dir module_name test_rel <<< "$entry"
     if [ "$project_dir" = "ohos" ]; then
         log_info "Skipping HAR-module ohosTest (device rebuilds the example): $pkg_root"
@@ -80,8 +82,12 @@ for entry in "${PROJECTS[@]}"; do
 done
 
 if [ ${#BUILDABLE[@]} -eq 0 ]; then
-    log_info "No example ohosTest projects in this mode ($MODE); nothing to do"
-    exit 0
+    # CI-only PRs (and HAR-module-only / app-facing changes) enumerate zero
+    # buildable ohosTest hosts, but the gate still ships the version tar to
+    # the device machine. Keep assembling the driver with an EMPTY
+    # packages.list: ArktsUt.py treats an empty list as "nothing to run"
+    # and succeeds, while a missing tests/ tree fails with [05206].
+    log_info "No example ohosTest projects in this mode ($MODE); assembling driver with an empty packages.list"
 fi
 
 log_info "Preparing ArkTS UT resources for ${#BUILDABLE[@]} package(s) (device-machine rebuild)"
@@ -131,7 +137,7 @@ if [ -n "${PR_URL:-}" ]; then
 fi
 
 # Plugin leaf names (the device driver resolves each to its example project).
-for pkg_root in "${BUILDABLE[@]}"; do
+for pkg_root in ${BUILDABLE[@]+"${BUILDABLE[@]}"}; do
     basename "$pkg_root"
 done > "$RESOURCE_DIR/packages.list"
 
