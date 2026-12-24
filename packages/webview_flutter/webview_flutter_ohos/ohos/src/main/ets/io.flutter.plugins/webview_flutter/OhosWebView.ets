@@ -19,6 +19,9 @@ import { WebViewPlatformView } from './WebViewHostApiImpl';
 import { Any } from '@ohos/flutter_ohos';
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import Log from '@ohos/flutter_ohos/src/main/ets/util/Log';
+
+const TAG: string = 'OhosWebView';
 
 @Observed
 export declare class Params {
@@ -52,6 +55,10 @@ export struct OhosWebView {
           this.throttle(() => {
             this.webView.waitControllerAttached().then(() => {
               this.controller?.scrollTo(0, 0, 1000);
+            }).catch((err: Error) => {
+              // Scrolling to the top is best effort: the controller may not be attached yet, or the
+              // WebView may have been disposed. There is no caller to report to, so log the reason.
+              Log.e(TAG, 'scrollTo on CLICK_STATUSBAR err = ' + err);
             })
           }, 1000)
         })

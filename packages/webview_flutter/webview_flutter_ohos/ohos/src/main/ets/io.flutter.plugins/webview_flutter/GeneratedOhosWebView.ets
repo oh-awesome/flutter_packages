@@ -246,19 +246,19 @@ export abstract class WebViewHostApi {
     mimeType: string,
     encoding: string,
     historyUrl: string
-  ): void;
+  ): Promise<void>;
 
   abstract loadUrl(
     instanceId: number,
     url: string,
     headers: Map<string, string>
-  ): void;
+  ): Promise<void>;
 
   abstract postUrl(
     instanceId: number,
     url: string,
     data: Uint8Array
-  ): void;
+  ): Promise<void>;
 
   abstract getUrl(instanceId: number): Promise<string>;
 
@@ -294,7 +294,7 @@ export abstract class WebViewHostApi {
 
   abstract setWebViewClient(instanceId: number, webViewClientInstanceId: number): void;
 
-  abstract addJavaScriptChannel(instanceId: number, javaScriptChannelInstanceId: number): void;
+  abstract addJavaScriptChannel(instanceId: number, javaScriptChannelInstanceId: number): Promise<void>;
 
   abstract removeJavaScriptChannel(instanceId: number, javaScriptChannelInstanceId: number): void;
 
@@ -374,7 +374,7 @@ export abstract class WebViewHostApi {
       if (api != null) {
         channel.setMessageHandler(
           {
-            onMessage: (message: ESObject, reply: Reply<ESObject>) => {
+            onMessage: async (message: ESObject, reply: Reply<ESObject>) => {
               let wrapped: ArrayList<ESObject> = new ArrayList<ESObject>();
               const args: Array<ESObject> = message;
               const instanceIdArg: number = args[0];
@@ -384,7 +384,7 @@ export abstract class WebViewHostApi {
               const encodingArg: string = args[4];
               const historyUrlArg: string = args[5];
               try {
-                api.loadDataWithBaseUrl(
+                await api.loadDataWithBaseUrl(
                   instanceIdArg,
                   baseUrlArg,
                   dataArg,
@@ -413,14 +413,14 @@ export abstract class WebViewHostApi {
       if (api != null) {
         channel.setMessageHandler(
           {
-            onMessage: (message: ESObject, reply: Reply<ESObject>) => {
+            onMessage: async (message: ESObject, reply: Reply<ESObject>) => {
               let wrapped: ArrayList<ESObject> = new ArrayList<ESObject>();
               const args: Array<ESObject> = message;
               const instanceIdArg: number = args[0];
               const urlArg: string = args[1];
               const headersArg: Map<string, string> = args[2];
               try {
-                api.loadUrl(
+                await api.loadUrl(
                   instanceIdArg,
                   urlArg,
                   headersArg
@@ -446,14 +446,14 @@ export abstract class WebViewHostApi {
       if (api != null) {
         channel.setMessageHandler(
           {
-            onMessage: (message: ESObject, reply: Reply<ESObject>) => {
+            onMessage: async (message: ESObject, reply: Reply<ESObject>) => {
               let wrapped: ArrayList<ESObject> = new ArrayList<ESObject>();
               const args: Array<ESObject> = message;
               const instanceIdArg: number = args[0];
               const urlArg: string = args[1];
               const dataArg: Uint8Array = args[2];
               try {
-                api.postUrl(instanceIdArg, urlArg, dataArg);
+                await api.postUrl(instanceIdArg, urlArg, dataArg);
                 wrapped.insert(null, 0);
               } catch (err) {
                 const wrappedError: ArrayList<ESObject> = GeneratedOhosWebView.wrapError(err);
@@ -942,13 +942,13 @@ export abstract class WebViewHostApi {
       if (api != null) {
         channel.setMessageHandler(
           {
-            onMessage: (message: ESObject, reply: Reply<ESObject>) => {
+            onMessage: async (message: ESObject, reply: Reply<ESObject>) => {
               let wrapped: ArrayList<ESObject> = new ArrayList<ESObject>();
               const args: Array<ESObject> = message;
               const instanceIdArg: number = args[0];
               const javaScriptChannelInstanceIdArg: number = args[1];
               try {
-                api.addJavaScriptChannel(
+                await api.addJavaScriptChannel(
                   instanceIdArg,
                   javaScriptChannelInstanceIdArg
                 );
@@ -2192,7 +2192,7 @@ export abstract class WebSettingsHostApi {
 
   abstract setJavaScriptEnabled(instanceId: number, flag: boolean): void;
 
-  abstract setUserAgentString(instanceId: number, userAgentString: string): void;
+  abstract setUserAgentString(instanceId: number, userAgentString: string): Promise<void>;
 
   abstract setMediaPlaybackRequiresUserGesture(instanceId: number, require: boolean): void;
 
@@ -2418,13 +2418,13 @@ export abstract class WebSettingsHostApi {
       if (api != null) {
         channel.setMessageHandler(
           {
-            onMessage: (message: ESObject, reply: Reply<ESObject>) => {
+            onMessage: async (message: ESObject, reply: Reply<ESObject>) => {
               let wrapped: ArrayList<ESObject> = new ArrayList<ESObject>();
               const args: Array<ESObject> = message;
               const instanceIdArg: number = args[0];
               const userAgentStringArg: string = args[1];
               try {
-                api.setUserAgentString(
+                await api.setUserAgentString(
                   instanceIdArg, userAgentStringArg
                 );
                 wrapped.insert(null, 0);
