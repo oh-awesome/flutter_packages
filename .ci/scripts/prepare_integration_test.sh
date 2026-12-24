@@ -36,10 +36,13 @@ prepare_integration_test() {
     fi
     if [[ -z "$flutter_version" || "$flutter_version" == "HEAD" ]]; then
         # No flutter checkout (standalone integration pipeline without
-        # preCompile) or a detached HEAD ("HEAD"): the flutter branch
-        # under test equals the target branch, else the packages base
-        # branch (same value Prepare Flutter clones).
-        flutter_version="${TARGET_BRANCH:-$base_branch}"
+        # preCompile) or a detached HEAD ("HEAD"). This dedicated branch
+        # is locked to the SDK that Prepare Flutter clones in
+        # .ci_ohos.yaml (args[1]); the packages branch name is not a
+        # valid flutter_flutter ref. Hardcoded default mirrors the
+        # base_branch pattern in prepare_arkts_ut.sh, whose own
+        # flutter_version fallback still writes base_branch.
+        flutter_version="oh-3.44.9-dev"
         log_info "flutter_flutter missing/detached; flutter.version fallback: $flutter_version"
     fi
     log_info "flutter.version: $flutter_version"
