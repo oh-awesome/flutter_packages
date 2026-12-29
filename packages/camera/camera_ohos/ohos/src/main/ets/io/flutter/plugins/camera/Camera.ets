@@ -2032,7 +2032,12 @@ export class Camera implements CameraCaptureStateListener {
       } else if (fps < frameRate.min) {
         mFps = frameRate.min
       }
-      Log.d(TAG, `setFrameRate mFps = ${mFps}`)
+      if (mFps !== fps) {
+        Log.w(TAG, `setFrameRate fps ${fps} is not supported in the active range ` +
+          `${frameRate.min}-${frameRate.max}, set to ${mFps} instead`)
+      } else {
+        Log.i(TAG, `setFrameRate set fps = ${mFps}`)
+      }
       videoOutput.setFrameRate(mFps, mFps)
     } catch (e) {
       Log.e(TAG, `setFrameRate error = ${JSON.stringify(e)}`)
