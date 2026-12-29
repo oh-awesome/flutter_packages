@@ -60,6 +60,10 @@
   the locked orientation directly (portraitUp=0/landscapeLeft=90/
   portraitDown=180/landscapeRight=270) instead of re-adding the sensor
   orientation.
+  `setFrameRate` log clarified when the requested fps is clamped: a WARN
+  reports the requested fps, the active frame rate range and the value
+  actually set, while a request within the active range reports the set
+  value at INFO.
 
 ## camera-0.12.0+2-ohos-1.0.0 - 2026.08
 
