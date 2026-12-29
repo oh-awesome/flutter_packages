@@ -1806,7 +1806,12 @@ export class Camera implements CameraCaptureStateListener {
       } else if (fps < frameRate.min) {
         mFps = frameRate.min
       }
-      console.debug(TAG, `setFrameRate mFps = ${mFps}`)
+      if (mFps !== fps) {
+        console.warn(TAG, `setFrameRate fps ${fps} is not supported in the active range ` +
+          `${frameRate.min}-${frameRate.max}, set to ${mFps} instead`)
+      } else {
+        console.log(TAG, `setFrameRate set fps = ${mFps}`)
+      }
       videoOutput.setFrameRate(mFps, mFps)
     } catch (e) {
       console.error(TAG, `setFrameRate error = ${JSON.stringify(e)}`)
