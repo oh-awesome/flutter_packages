@@ -20,6 +20,7 @@ import {
 } from '@ohos/flutter_ohos';
 import { common } from '@kit.AbilityKit';
 import { iap } from '@kit.IAPKit';
+import { HashMap } from '@kit.ArkTS';
 import AbilityDelegatorRegistry from '@ohos.app.ability.abilityDelegatorRegistry';
 import UIAbility from '@ohos.app.ability.UIAbility';
 import { MethodCallHandlerImpl } from '../../../main/ets/components/MethodCallHandlerImpl';
@@ -98,6 +99,58 @@ async function obtainAbility(): Promise<UIAbility | null> {
   }
 }
 
+/**
+ * Returns true when the IAP sandbox answers a plain query for the given product,
+ * which means the test app and device are configured for the success path.
+ */
+async function canQueryProduct(
+  context: common.UIAbilityContext,
+  productType: iap.ProductType,
+  productId: string,
+): Promise<boolean> {
+  const param: iap.QueryProductsParameter = {
+    productType: productType,
+    productIds: [productId],
+  };
+  try {
+    const products: Array<iap.Product> = await iap.queryProducts(context, param);
+    return products.length > 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Returns a context whose IAP sandbox is reachable, or null when the tests that
+ * assert on a successful product query have to be skipped.
+ */
+async function obtainQueryableContext(): Promise<common.UIAbilityContext | null> {
+  const ability: UIAbility | null = await obtainAbility();
+  if (ability == null) {
+    console.info('IapIntegration', 'Skipped: no top ability available');
+    return null;
+  }
+  const reachable: boolean = await canQueryProduct(ability.context, iap.ProductType.CONSUMABLE, 'consumable');
+  if (!reachable) {
+    console.info('IapIntegration', 'Skipped: the IAP sandbox is not reachable for this test app');
+    return null;
+  }
+  return ability.context;
+}
+
+/** Returns the product IDs that queryProductDetails reported as found. */
+function getQueriedProductIds(result: IapTestResult): string[] {
+  const response: HashMap<string, Object> = result.successResult as HashMap<string, Object>;
+  const products: Array<Map<string, Object>> = response.get('products') as Array<Map<string, Object>>;
+  return products.map((product: Map<string, Object>): string => product.get('id') as string);
+}
+
+/** Returns the product IDs that queryProductDetails reported as not found. */
+function getInvalidProductIds(result: IapTestResult): string[] {
+  const response: HashMap<string, Object> = result.successResult as HashMap<string, Object>;
+  return response.get('invalidProductIdentifiers') as string[];
+}
+
 export default function iapIntegrationTest() {
   describe('MethodCallHandlerImplIapIntegration', () => {
     beforeAll(() => {
@@ -143,6 +196,59 @@ export default function iapIntegrationTest() {
       ], result);
       await waitForResult(result, 20000);
       expect(result.successCalled || result.errorCalled).assertTrue();
+    });
+
+    it('queryProductDetails_singleProductType_shouldResolveWithProduct', 0, async () => {
+      // IAP Kit rejects the three other product types with INVALID_PRODUCT for
+      // this ID, which must not fail the query as a whole.
+      const context: common.UIAbilityContext | null = await obtainQueryableContext();
+      if (context == null) {
+        // hypium 1.0.6 has no xit, so the skip is logged and reported as pass.
+        expect(true).assertTrue();
+        return;
+      }
+      const handler: MethodCallHandlerImpl = buildHandler(context);
+      const result: IapTestResult = new IapTestResult();
+      handler.queryProductDetails(['consumable'], result);
+      await waitForResult(result, 20000);
+      expect(result.errorCalled).assertFalse();
+      expect(result.successCalled).assertTrue();
+      expect(getQueriedProductIds(result)).assertDeepEquals(['consumable']);
+      expect(getInvalidProductIds(result)).assertDeepEquals([]);
+    });
+
+    it('queryProductDetails_unknownProduct_shouldResolveAsNotFound', 0, async () => {
+      const context: common.UIAbilityContext | null = await obtainQueryableContext();
+      if (context == null) {
+        // hypium 1.0.6 has no xit, so the skip is logged and reported as pass.
+        expect(true).assertTrue();
+        return;
+      }
+      const handler: MethodCallHandlerImpl = buildHandler(context);
+      const result: IapTestResult = new IapTestResult();
+      handler.queryProductDetails(['not_a_registered_product'], result);
+      await waitForResult(result, 20000);
+      expect(result.errorCalled).assertFalse();
+      expect(result.successCalled).assertTrue();
+      expect(getQueriedProductIds(result)).assertDeepEquals([]);
+      expect(getInvalidProductIds(result)).assertDeepEquals(['not_a_registered_product']);
+    });
+
+    it('queryProductDetails_knownAndUnknownProduct_shouldResolveWithNotFoundIDs', 0, async () => {
+      const context: common.UIAbilityContext | null = await obtainQueryableContext();
+      if (context == null) {
+        // hypium 1.0.6 has no xit, so the skip is logged and reported as pass.
+        expect(true).assertTrue();
+        return;
+      }
+      const handler: MethodCallHandlerImpl = buildHandler(context);
+      const result: IapTestResult = new IapTestResult();
+      handler.queryProductDetails(['consumable', 'not_a_registered_product'], result);
+      await waitForResult(result, 20000);
+      expect(result.errorCalled).assertFalse();
+      expect(result.successCalled).assertTrue();
+      expect(getQueriedProductIds(result)).assertDeepEquals(['consumable']);
+      expect(getInvalidProductIds(result)).assertDeepEquals(['not_a_registered_product']);
     });
 
     it('transactions_withRealContext_shouldResolve', 0, async () => {
