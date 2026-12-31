@@ -129,11 +129,25 @@ export class MethodCallHandlerImpl implements MethodCallHandler {
     }
   }
 
+  // async so that a synchronous 401 from IAP Kit reaches the caller's catch like a rejection.
+  private async queryProductsByType(
+    context: common.UIAbilityContext,
+    type: iap.ProductType,
+    list: Array<string>,
+  ): Promise<Array<iap.Product>> {
+    const queryProductParam: iap.QueryProductsParameter = {
+      productType: type,
+      productIds: list
+    };
+    return iap.queryProducts(context, queryProductParam);
+  }
+
   queryProductDetails(list: Array<string>, result: MethodResult) {
     if (!this.context) {
       result.error('UNAVAILABLE', 'context is null!', null);
       return;
     }
+    const context: common.UIAbilityContext = this.context;
     try {
       let productList: Array<Map<string, Object>> = []
       let count: number = 0
@@ -141,11 +155,7 @@ export class MethodCallHandlerImpl implements MethodCallHandler {
       let invalidProductIdentifiers: Array<string> = []
       let firstError: BusinessError | null = null
       ProductType.forEach((type) => {
-        const queryProductParam: iap.QueryProductsParameter = {
-          productType: type,
-          productIds: list
-        };
-        iap.queryProducts(this.context, queryProductParam).then((result) => {
+        this.queryProductsByType(context, type, list).then((result) => {
           let resultTemp = result.map((value) => {
             validProductsList.push(value.id)
             this.productDetailsMap.set(value.id, value)
@@ -153,6 +163,16 @@ export class MethodCallHandlerImpl implements MethodCallHandler {
           })
           productList.push(...resultTemp)
         }).catch((err: BusinessError) => {
+          // The same IDs are queried for every product type, so IAP Kit reports
+          // INVALID_PRODUCT whenever none of them belongs to this type.
+          if (err.code === iap.IAPErrorCode.INVALID_PRODUCT) {
+            Log.i(TAG, `No requested product of type ${type}. Code is ${err.code}`)
+            return
+          }
+          if (this.isUnsupportedNonrenewableTypeError(type, err)) {
+            Log.i(TAG, 'Skipping NONRENEWABLE product query because the current IAP runtime does not support product type 3.')
+            return
+          }
           Log.e(TAG, `Failed to query products. Code is ${err.code}, message is ${err.message}`);
           if (!firstError) {
             firstError = err
