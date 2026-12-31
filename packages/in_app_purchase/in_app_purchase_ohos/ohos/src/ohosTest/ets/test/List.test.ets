@@ -14,7 +14,9 @@
 */
 
 import abilityTest from './Ability.test';
+import iapIntegrationTest from './IapIntegration.test';
 
 export default function testsuite() {
   abilityTest();
+  iapIntegrationTest();
 }
