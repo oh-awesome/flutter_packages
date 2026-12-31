@@ -1,4 +1,11 @@
-## in_app_purchase-v3.0.0-ohos-1.0.0 - 2026.8
+## in_app_purchase-v3.3.0-ohos-1.0.1 - 2026.12
+
+### Fixed
+
+* `queryProductDetails` no longer fails with error 1001860003 when the requested product IDs do not cover all four product types. Found products are returned and unknown IDs are reported in `notFoundIDs`([1935](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1935)).
+* `queryProductDetails` no longer fails with error 401 on IAP runtimes that do not support the NONRENEWABLE product type([1935](https://gitcode.com/CPF-Flutter/flutter_packages/pull/1935)).
+
+## in_app_purchase-v3.3.0-ohos-1.0.0 - 2026.8
 
 ### Added
 
